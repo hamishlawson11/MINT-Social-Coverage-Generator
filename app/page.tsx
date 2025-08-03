@@ -29,6 +29,7 @@ export default function Home() {
   const [scrapflyKey, setScrapflyKey] = useState<string>("");
   const [cropTop, setCropTop] = useState<number>(165);
   const [cropBottom, setCropBottom] = useState<number>(280);
+  const [pdfDate, setPdfDate] = useState<string>("");
 
   const cropImageOnUpload = useCallback(
     (imageDataUrl: string): Promise<string> => {
@@ -403,12 +404,24 @@ export default function Home() {
     const pageWidth = pdf.internal.pageSize.getWidth();
     const pageHeight = pdf.internal.pageSize.getHeight();
 
-    // Get current date
-    const currentDate = new Date().toLocaleDateString("en-US", {
-      day: "numeric",
-      month: "long",
-      year: "numeric",
-    });
+    // Get date for PDF - use custom date if set, otherwise current date
+    const getDisplayDate = () => {
+      if (pdfDate) {
+        // Format the custom date
+        const customDate = new Date(pdfDate);
+        return customDate.toLocaleDateString("en-US", {
+          day: "numeric",
+          month: "long",
+          year: "numeric",
+        });
+      }
+      // Default to current date
+      return new Date().toLocaleDateString("en-US", {
+        day: "numeric",
+        month: "long",
+        year: "numeric",
+      });
+    };
 
     // All images are from the same user - get user info from first image only
     const firstImage = images[0];
@@ -486,6 +499,7 @@ export default function Home() {
       }
 
       // Date (much closer to logo)
+      const currentDate = getDisplayDate();
       pdf.setFontSize(10);
       pdf.text(`Date: ${currentDate}`, pageWidth / 2, 50, {
         align: "center",
@@ -700,6 +714,7 @@ export default function Home() {
     setImages([]);
     setIsProcessing(false);
     setCurrentStep("");
+    setPdfDate("");
   };
 
   return (
@@ -833,6 +848,34 @@ export default function Home() {
                 <strong>Tip:</strong> Adjust these values to fine-tune which
                 part of your Instagram screenshots are analyzed and included in
                 the PDF. Higher values crop more content.
+              </p>
+            </div>
+          </div>
+        </div>
+
+        {/* PDF Date Setting */}
+        <div className="mb-8">
+          <div className="bg-white rounded-lg shadow-lg p-6">
+            <h2 className="text-xl font-semibold text-gray-900 mb-4">
+              PDF Report Date
+            </h2>
+            <div>
+              <label
+                htmlFor="pdfDate"
+                className="block text-sm font-medium text-gray-700 mb-2"
+              >
+                Report Date (optional)
+              </label>
+              <input
+                type="date"
+                id="pdfDate"
+                value={pdfDate}
+                onChange={(e) => setPdfDate(e.target.value)}
+                className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+              />
+              <p className="mt-2 text-sm text-gray-500">
+                Leave empty to use today's date. This date will appear at the
+                top of all PDF pages.
               </p>
             </div>
           </div>
