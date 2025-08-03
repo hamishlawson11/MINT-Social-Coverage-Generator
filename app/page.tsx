@@ -80,31 +80,34 @@ export default function Home() {
     [cropTop, cropBottom]
   );
 
-  const onDrop = useCallback((acceptedFiles: File[]) => {
-    const imageFiles = acceptedFiles.filter((file) =>
-      file.type.startsWith("image/")
-    );
+  const onDrop = useCallback(
+    (acceptedFiles: File[]) => {
+      const imageFiles = acceptedFiles.filter((file) =>
+        file.type.startsWith("image/")
+      );
 
-    imageFiles.forEach((file) => {
-      const reader = new FileReader();
-      reader.onload = async () => {
-        const originalDataUrl = reader.result as string;
-        // Crop the image immediately on upload with higher quality
-        const croppedDataUrl = await cropImageOnUpload(originalDataUrl);
-        setImages((prev) => [
-          ...prev,
-          {
-            file,
-            dataUrl: croppedDataUrl,
-            originalDataUrl, // Store original for high-res PDF generation
-            extractedNames: [],
-            followerData: [],
-          },
-        ]);
-      };
-      reader.readAsDataURL(file);
-    });
-  }, []);
+      imageFiles.forEach((file) => {
+        const reader = new FileReader();
+        reader.onload = async () => {
+          const originalDataUrl = reader.result as string;
+          // Crop the image immediately on upload with higher quality
+          const croppedDataUrl = await cropImageOnUpload(originalDataUrl);
+          setImages((prev) => [
+            ...prev,
+            {
+              file,
+              dataUrl: croppedDataUrl,
+              originalDataUrl, // Store original for high-res PDF generation
+              extractedNames: [],
+              followerData: [],
+            },
+          ]);
+        };
+        reader.readAsDataURL(file);
+      });
+    },
+    [cropImageOnUpload]
+  );
 
   const { getRootProps, getInputProps, isDragActive } = useDropzone({
     onDrop,
@@ -234,7 +237,7 @@ export default function Home() {
           const accountNames = JSON.parse(cleanContent);
           if (Array.isArray(accountNames)) {
             const validNames = accountNames.filter(
-              (name: any) =>
+              (name: unknown) =>
                 typeof name === "string" &&
                 name.length > 0 &&
                 name.length <= 30 &&
@@ -243,7 +246,7 @@ export default function Home() {
             console.log(`${debugLabel} extracted usernames:`, validNames);
             return validNames;
           }
-        } catch (parseError) {
+        } catch (_parseError) {
           console.error(
             `Failed to parse ${debugLabel} response:`,
             cleanContent
@@ -567,7 +570,7 @@ export default function Home() {
         const col = i % cols;
 
         let x = margin + col * (imageWidth + 10);
-        let y = startY + row * (imageHeight + 10);
+        const y = startY + row * (imageHeight + 10);
 
         // Special positioning for 3 images (center the third image)
         if (imageChunk.length === 3 && i === 2) {
@@ -874,8 +877,8 @@ export default function Home() {
                 className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
               />
               <p className="mt-2 text-sm text-gray-500">
-                Leave empty to use today's date. This date will appear at the
-                top of all PDF pages.
+                Leave empty to use today&apos;s date. This date will appear at
+                the top of all PDF pages.
               </p>
             </div>
           </div>
@@ -968,6 +971,7 @@ export default function Home() {
                 className="bg-white rounded-lg shadow-lg overflow-hidden"
               >
                 <div className="aspect-video bg-gray-100 flex items-center justify-center">
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
                   <img
                     src={image.dataUrl}
                     alt={`Screenshot ${index + 1}`}
@@ -1045,8 +1049,8 @@ export default function Home() {
                 2
               </span>
               <p>
-                Enter your OpenAI API key and click "Extract Follower Data" to
-                analyze images with AI
+                Enter your OpenAI API key and click &quot;Extract Follower
+                Data&quot; to analyze images with AI
               </p>
             </div>
             <div className="flex items-start">
@@ -1067,7 +1071,7 @@ export default function Home() {
 
           <div className="mt-6 p-4 bg-yellow-50 rounded-lg border border-yellow-200">
             <p className="text-yellow-800 text-sm">
-              <strong>Note:</strong> This tool uses OpenAI's vision API to
+              <strong>Note:</strong> This tool uses OpenAI&apos;s vision API to
               analyze images and extract account names. With a ScrapFly API key,
               real Instagram follower counts are retrieved. Otherwise, simulated
               data is used. All API keys are used client-side and not stored.
