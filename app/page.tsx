@@ -27,54 +27,57 @@ export default function Home() {
   const [currentStep, setCurrentStep] = useState<string>("");
   const [apiKey, setApiKey] = useState<string>("");
   const [scrapflyKey, setScrapflyKey] = useState<string>("");
+  const [cropTop, setCropTop] = useState<number>(165);
+  const [cropBottom, setCropBottom] = useState<number>(280);
 
-  const cropImageOnUpload = (imageDataUrl: string): Promise<string> => {
-    return new Promise((resolve) => {
-      const img = new Image();
-      img.onload = () => {
-        const canvas = document.createElement("canvas");
-        const ctx = canvas.getContext("2d")!;
+  const cropImageOnUpload = useCallback(
+    (imageDataUrl: string): Promise<string> => {
+      return new Promise((resolve) => {
+        const img = new Image();
+        img.onload = () => {
+          const canvas = document.createElement("canvas");
+          const ctx = canvas.getContext("2d")!;
 
-        // Calculate cropped dimensions
-        const cropTop = 160;
-        const cropBottom = 280;
-        const croppedHeight = img.height - cropTop - cropBottom;
+          // Calculate cropped dimensions using state values
+          const croppedHeight = img.height - cropTop - cropBottom;
 
-        // Ensure we have a valid crop area
-        if (croppedHeight <= 0) {
-          // If image is too small, just return the original
-          resolve(imageDataUrl);
-          return;
-        }
+          // Ensure we have a valid crop area
+          if (croppedHeight <= 0) {
+            // If image is too small, just return the original
+            resolve(imageDataUrl);
+            return;
+          }
 
-        // Use higher resolution canvas for better quality
-        const scale = 2;
-        canvas.width = img.width * scale;
-        canvas.height = croppedHeight * scale;
-        ctx.scale(scale, scale);
+          // Use higher resolution canvas for better quality
+          const scale = 2;
+          canvas.width = img.width * scale;
+          canvas.height = croppedHeight * scale;
+          ctx.scale(scale, scale);
 
-        // Enable high-quality rendering
-        ctx.imageSmoothingEnabled = true;
-        ctx.imageSmoothingQuality = "high";
+          // Enable high-quality rendering
+          ctx.imageSmoothingEnabled = true;
+          ctx.imageSmoothingQuality = "high";
 
-        // Draw the cropped section (middle part of the image)
-        ctx.drawImage(
-          img,
-          0,
-          cropTop,
-          img.width,
-          croppedHeight, // source rectangle (skip top 160px, bottom 280px)
-          0,
-          0,
-          img.width,
-          croppedHeight // destination rectangle
-        );
+          // Draw the cropped section (middle part of the image)
+          ctx.drawImage(
+            img,
+            0,
+            cropTop,
+            img.width,
+            croppedHeight, // source rectangle (skip top 160px, bottom 280px)
+            0,
+            0,
+            img.width,
+            croppedHeight // destination rectangle
+          );
 
-        resolve(canvas.toDataURL("image/png", 1.0)); // Use PNG with maximum quality
-      };
-      img.src = imageDataUrl;
-    });
-  };
+          resolve(canvas.toDataURL("image/png", 1.0)); // Use PNG with maximum quality
+        };
+        img.src = imageDataUrl;
+      });
+    },
+    [cropTop, cropBottom]
+  );
 
   const onDrop = useCallback((acceptedFiles: File[]) => {
     const imageFiles = acceptedFiles.filter((file) =>
@@ -564,13 +567,18 @@ export default function Home() {
 
             img.onload = () => {
               try {
+                // Log image dimensions for verification
+                console.log(
+                  `PDF Image ${i + 1}: ${img.width}x${img.height}px (using ${
+                    image.originalDataUrl ? "original high-res" : "processed"
+                  } version)`
+                );
+
                 // Create high-resolution cropped canvas
                 const canvas = document.createElement("canvas");
                 const ctx = canvas.getContext("2d")!;
 
-                // Crop settings (same as upload crop)
-                const cropTop = 160;
-                const cropBottom = 280;
+                // Crop settings (using state values)
                 const croppedHeight = img.height - cropTop - cropBottom;
 
                 // If image is too small to crop, use full image
@@ -623,7 +631,7 @@ export default function Home() {
                   const centerY = y + (imageHeight - finalHeight) / 2;
 
                   // High-resolution rendering with crop
-                  const scale = 3;
+                  const scale = 10;
                   canvas.width = finalWidth * scale;
                   canvas.height = finalHeight * scale;
                   ctx.scale(scale, scale);
@@ -770,6 +778,62 @@ export default function Home() {
                   (without this, mock follower data will be used)
                 </p>
               </div>
+            </div>
+          </div>
+        </div>
+
+        {/* Crop Settings */}
+        <div className="mb-8">
+          <div className="bg-white rounded-lg shadow-lg p-6">
+            <h2 className="text-xl font-semibold text-gray-900 mb-4">
+              Image Crop Settings
+            </h2>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div>
+                <label
+                  htmlFor="cropTop"
+                  className="block text-sm font-medium text-gray-700 mb-2"
+                >
+                  Crop Top (pixels)
+                </label>
+                <input
+                  type="number"
+                  id="cropTop"
+                  value={cropTop}
+                  onChange={(e) => setCropTop(Number(e.target.value))}
+                  min="0"
+                  className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+                />
+                <p className="mt-1 text-xs text-gray-500">
+                  Pixels to crop from the top of images
+                </p>
+              </div>
+              <div>
+                <label
+                  htmlFor="cropBottom"
+                  className="block text-sm font-medium text-gray-700 mb-2"
+                >
+                  Crop Bottom (pixels)
+                </label>
+                <input
+                  type="number"
+                  id="cropBottom"
+                  value={cropBottom}
+                  onChange={(e) => setCropBottom(Number(e.target.value))}
+                  min="0"
+                  className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+                />
+                <p className="mt-1 text-xs text-gray-500">
+                  Pixels to crop from the bottom of images
+                </p>
+              </div>
+            </div>
+            <div className="mt-4 p-3 bg-blue-50 rounded-lg border border-blue-200">
+              <p className="text-blue-800 text-sm">
+                <strong>Tip:</strong> Adjust these values to fine-tune which
+                part of your Instagram screenshots are analyzed and included in
+                the PDF. Higher values crop more content.
+              </p>
             </div>
           </div>
         </div>
