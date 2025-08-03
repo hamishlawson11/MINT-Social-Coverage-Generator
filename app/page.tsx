@@ -16,6 +16,7 @@ interface FollowerData {
 interface ProcessedImage {
   file: File;
   dataUrl: string;
+  originalDataUrl?: string; // Store original high-res image
   extractedNames: string[];
   followerData: FollowerData[];
 }
@@ -46,8 +47,15 @@ export default function Home() {
           return;
         }
 
-        canvas.width = img.width;
-        canvas.height = croppedHeight;
+        // Use higher resolution canvas for better quality
+        const scale = 2;
+        canvas.width = img.width * scale;
+        canvas.height = croppedHeight * scale;
+        ctx.scale(scale, scale);
+
+        // Enable high-quality rendering
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = "high";
 
         // Draw the cropped section (middle part of the image)
         ctx.drawImage(
@@ -58,11 +66,11 @@ export default function Home() {
           croppedHeight, // source rectangle (skip top 160px, bottom 280px)
           0,
           0,
-          canvas.width,
-          canvas.height // destination rectangle
+          img.width,
+          croppedHeight // destination rectangle
         );
 
-        resolve(canvas.toDataURL());
+        resolve(canvas.toDataURL("image/png", 1.0)); // Use PNG with maximum quality
       };
       img.src = imageDataUrl;
     });
@@ -77,13 +85,14 @@ export default function Home() {
       const reader = new FileReader();
       reader.onload = async () => {
         const originalDataUrl = reader.result as string;
-        // Crop the image immediately on upload
+        // Crop the image immediately on upload with higher quality
         const croppedDataUrl = await cropImageOnUpload(originalDataUrl);
         setImages((prev) => [
           ...prev,
           {
             file,
             dataUrl: croppedDataUrl,
+            originalDataUrl, // Store original for high-res PDF generation
             extractedNames: [],
             followerData: [],
           },
@@ -126,7 +135,7 @@ export default function Home() {
           canvas.height // destination rectangle
         );
 
-        resolve(canvas.toDataURL());
+        resolve(canvas.toDataURL("image/png", 1.0)); // Use PNG with maximum quality
       };
       img.src = imageDataUrl;
     });
@@ -339,28 +348,36 @@ export default function Home() {
         setCurrentStep(`Looking up follower data for image ${i + 1}...`);
         const followerData: FollowerData[] = [];
 
-        for (const name of extractedNames) {
-          setCurrentStep(`Looking up @${name}...`);
-          const followerInfo = await lookupFollowerCount(name);
-          if (followerInfo) {
-            followerData.push({
-              name,
-              exactCount: followerInfo.exactCount,
-              uiDisplay: followerInfo.uiDisplay,
-              error:
-                followerInfo.exactCount === null &&
-                followerInfo.uiDisplay === null
-                  ? "Could not fetch data"
-                  : undefined,
-            });
-          } else {
-            followerData.push({
-              name,
-              exactCount: null,
-              uiDisplay: null,
-              error: "Could not fetch data",
-            });
+        // Only lookup follower data for the first image
+        if (i === 0) {
+          for (const name of extractedNames) {
+            setCurrentStep(`Looking up @${name}...`);
+            const followerInfo = await lookupFollowerCount(name);
+            if (followerInfo) {
+              followerData.push({
+                name,
+                exactCount: followerInfo.exactCount,
+                uiDisplay: followerInfo.uiDisplay,
+                error:
+                  followerInfo.exactCount === null &&
+                  followerInfo.uiDisplay === null
+                    ? "Could not fetch data"
+                    : undefined,
+              });
+            } else {
+              followerData.push({
+                name,
+                exactCount: null,
+                uiDisplay: null,
+                error: "Could not fetch data",
+              });
+            }
           }
+        } else {
+          // For subsequent images, just note that they're processed but don't lookup data
+          setCurrentStep(
+            `Processed image ${i + 1} - using data from first image`
+          );
         }
 
         // Update the image data
@@ -378,48 +395,297 @@ export default function Home() {
     }
   };
 
-  const generatePDF = () => {
+  const generatePDF = async () => {
     const pdf = new jsPDF();
-    let yPosition = 20;
+    const pageWidth = pdf.internal.pageSize.getWidth();
+    const pageHeight = pdf.internal.pageSize.getHeight();
 
-    pdf.setFontSize(20);
-    pdf.text("Instagram Follower Report", 20, yPosition);
-    yPosition += 30;
-
-    images.forEach((image, index) => {
-      // Add page break if needed
-      if (yPosition > 250) {
-        pdf.addPage();
-        yPosition = 20;
-      }
-
-      pdf.setFontSize(16);
-      pdf.text(`Screenshot ${index + 1}`, 20, yPosition);
-      yPosition += 15;
-
-      // Add follower data
-      image.followerData.forEach((follower) => {
-        if (yPosition > 270) {
-          pdf.addPage();
-          yPosition = 20;
-        }
-
-        pdf.setFontSize(12);
-        const followerText = `@${follower.name}: ${
-          follower.exactCount
-            ? `${follower.exactCount.toLocaleString()} followers${
-                follower.uiDisplay ? ` (UI: ${follower.uiDisplay})` : ""
-              }`
-            : "N/A"
-        }`;
-        pdf.text(followerText, 25, yPosition);
-        yPosition += 10;
-      });
-
-      yPosition += 10;
+    // Get current date
+    const currentDate = new Date().toLocaleDateString("en-US", {
+      day: "numeric",
+      month: "long",
+      year: "numeric",
     });
 
-    pdf.save("instagram-follower-report.pdf");
+    // All images are from the same user - get user info from first image only
+    const firstImage = images[0];
+    let userName = "user";
+    let followerCount = "N/A";
+
+    if (firstImage?.followerData?.length > 0) {
+      userName = firstImage.followerData[0].name;
+      followerCount =
+        firstImage.followerData[0].exactCount?.toLocaleString() || "N/A";
+    } else if (firstImage?.extractedNames?.length > 0) {
+      userName = firstImage.extractedNames[0];
+    }
+
+    let isFirstPage = true;
+
+    // Process all images in chunks of 4
+    for (let chunkStart = 0; chunkStart < images.length; chunkStart += 4) {
+      if (!isFirstPage) {
+        pdf.addPage();
+      }
+      isFirstPage = false;
+
+      const imageChunk = images.slice(chunkStart, chunkStart + 4);
+
+      // Header - MINT Logo
+      try {
+        // Load the MINT logo
+        const logoImg = new Image();
+        await new Promise<void>((resolve, reject) => {
+          logoImg.onload = () => {
+            try {
+              const logoWidth = 20;
+              const logoHeight = 20;
+              const logoX = (pageWidth - logoWidth) / 2;
+              const logoY = 20;
+
+              // Create high-resolution canvas for logo
+              const logoCanvas = document.createElement("canvas");
+              const logoCtx = logoCanvas.getContext("2d")!;
+              const scale = 8; // 4x resolution for crisp logo
+              logoCanvas.width = logoWidth * scale;
+              logoCanvas.height = logoHeight * scale;
+              logoCtx.scale(scale, scale);
+
+              // Enable high-quality rendering
+              logoCtx.imageSmoothingEnabled = true;
+              logoCtx.imageSmoothingQuality = "high";
+
+              logoCtx.drawImage(logoImg, 0, 0, logoWidth, logoHeight);
+
+              const logoData = logoCanvas.toDataURL("image/png", 1.0);
+              pdf.addImage(
+                logoData,
+                "PNG",
+                logoX,
+                logoY,
+                logoWidth,
+                logoHeight
+              );
+              resolve();
+            } catch (error) {
+              reject(error);
+            }
+          };
+          logoImg.onerror = () => reject(new Error("Logo load failed"));
+          logoImg.src = "/mint-logo.png";
+        });
+      } catch (error) {
+        console.error("Error loading logo, using text fallback:", error);
+        // Fallback to text if logo fails
+        pdf.setFont("helvetica", "normal");
+        pdf.setFontSize(24);
+        pdf.text("MINT", pageWidth / 2, 50, { align: "center" });
+      }
+
+      // Date (much closer to logo)
+      pdf.setFontSize(10);
+      pdf.text(`Date: ${currentDate}`, pageWidth / 2, 50, {
+        align: "center",
+      });
+
+      // Social Media Handle (tight spacing) - with clickable link
+      pdf.setFontSize(10);
+      const handleText = "Social Media Handle: ";
+      const usernameText = `@${userName}`;
+      const fullText = handleText + usernameText;
+
+      // Calculate text width for positioning
+      const handleWidth = pdf.getTextWidth(handleText);
+      const usernameWidth = pdf.getTextWidth(usernameText);
+      const totalWidth = pdf.getTextWidth(fullText);
+
+      const textStartX = (pageWidth - totalWidth) / 2;
+      const usernameStartX = textStartX + handleWidth;
+
+      // Draw regular text
+      pdf.setTextColor(0, 0, 0);
+      pdf.text(handleText, textStartX, 57);
+
+      // Draw username as clickable link in blue
+      pdf.setTextColor(0, 100, 200); // Blue color for link
+      pdf.text(usernameText, usernameStartX, 57);
+
+      // Add clickable link
+      const instagramUrl = `https://www.instagram.com/${userName}/`;
+      pdf.link(usernameStartX, 57 - 8, usernameWidth, 10, {
+        url: instagramUrl,
+      });
+
+      // Reset text color
+      pdf.setTextColor(0, 0, 0);
+
+      // Followers (tight spacing)
+      pdf.setFontSize(10);
+      pdf.text(`Followers: ${followerCount}`, pageWidth / 2, 64, {
+        align: "center",
+      });
+
+      // Calculate grid layout for images
+      const startY = 85;
+      const margin = 20;
+      const availableHeight = pageHeight - startY - margin;
+      const availableWidth = pageWidth - margin * 2;
+
+      let cols = Math.min(2, imageChunk.length);
+      let rows = Math.ceil(imageChunk.length / cols);
+
+      // Special case for 3 images: 2 on top, 1 centered below
+      if (imageChunk.length === 3) {
+        cols = 2;
+        rows = 2;
+      }
+
+      const imageWidth = availableWidth / cols - 10;
+      const imageHeight = availableHeight / rows - 10;
+
+      // Place images
+      for (let i = 0; i < imageChunk.length; i++) {
+        const image = imageChunk[i];
+        const row = Math.floor(i / cols);
+        const col = i % cols;
+
+        let x = margin + col * (imageWidth + 10);
+        let y = startY + row * (imageHeight + 10);
+
+        // Special positioning for 3 images (center the third image)
+        if (imageChunk.length === 3 && i === 2) {
+          x = (pageWidth - imageWidth) / 2;
+        }
+
+        try {
+          // Create a promise to handle image loading
+          await new Promise<void>((resolve, reject) => {
+            const img = new Image();
+
+            img.onload = () => {
+              try {
+                // Create high-resolution cropped canvas
+                const canvas = document.createElement("canvas");
+                const ctx = canvas.getContext("2d")!;
+
+                // Crop settings (same as upload crop)
+                const cropTop = 160;
+                const cropBottom = 280;
+                const croppedHeight = img.height - cropTop - cropBottom;
+
+                // If image is too small to crop, use full image
+                if (croppedHeight <= 0) {
+                  // Use full image if can't crop
+                  const aspectRatio = img.width / img.height;
+                  let finalWidth = imageWidth;
+                  let finalHeight = imageHeight;
+
+                  if (aspectRatio > imageWidth / imageHeight) {
+                    finalHeight = finalWidth / aspectRatio;
+                  } else {
+                    finalWidth = finalHeight * aspectRatio;
+                  }
+
+                  const centerX = x + (imageWidth - finalWidth) / 2;
+                  const centerY = y + (imageHeight - finalHeight) / 2;
+
+                  // High-resolution rendering
+                  const scale = 3;
+                  canvas.width = finalWidth * scale;
+                  canvas.height = finalHeight * scale;
+                  ctx.scale(scale, scale);
+                  ctx.imageSmoothingEnabled = true;
+                  ctx.imageSmoothingQuality = "high";
+                  ctx.drawImage(img, 0, 0, finalWidth, finalHeight);
+
+                  const imageData = canvas.toDataURL("image/png", 1.0);
+                  pdf.addImage(
+                    imageData,
+                    "PNG",
+                    centerX,
+                    centerY,
+                    finalWidth,
+                    finalHeight
+                  );
+                } else {
+                  // Crop the image at full resolution
+                  const croppedAspectRatio = img.width / croppedHeight;
+                  let finalWidth = imageWidth;
+                  let finalHeight = imageHeight;
+
+                  if (croppedAspectRatio > imageWidth / imageHeight) {
+                    finalHeight = finalWidth / croppedAspectRatio;
+                  } else {
+                    finalWidth = finalHeight * croppedAspectRatio;
+                  }
+
+                  const centerX = x + (imageWidth - finalWidth) / 2;
+                  const centerY = y + (imageHeight - finalHeight) / 2;
+
+                  // High-resolution rendering with crop
+                  const scale = 3;
+                  canvas.width = finalWidth * scale;
+                  canvas.height = finalHeight * scale;
+                  ctx.scale(scale, scale);
+                  ctx.imageSmoothingEnabled = true;
+                  ctx.imageSmoothingQuality = "high";
+
+                  // Draw the cropped portion of the original high-res image
+                  ctx.drawImage(
+                    img,
+                    0,
+                    cropTop,
+                    img.width,
+                    croppedHeight, // source: crop from original
+                    0,
+                    0,
+                    finalWidth,
+                    finalHeight // destination: fit to final size
+                  );
+
+                  const imageData = canvas.toDataURL("image/png", 1.0);
+                  pdf.addImage(
+                    imageData,
+                    "PNG",
+                    centerX,
+                    centerY,
+                    finalWidth,
+                    finalHeight
+                  );
+                }
+
+                resolve();
+              } catch (error) {
+                console.error("Error processing image:", error);
+                reject(error);
+              }
+            };
+
+            img.onerror = () => {
+              console.error("Error loading image");
+              reject(new Error("Image load failed"));
+            };
+
+            // Always use original high-res image for PDF
+            img.src = image.originalDataUrl || image.dataUrl;
+          });
+        } catch (error) {
+          console.error("Error adding image to PDF:", error);
+          // Add placeholder rectangle if image fails
+          pdf.setDrawColor(200, 200, 200);
+          pdf.setFillColor(240, 240, 240);
+          pdf.rect(x, y, imageWidth, imageHeight, "F");
+          pdf.setFontSize(10);
+          pdf.setTextColor(100, 100, 100);
+          pdf.text("Image Error", x + imageWidth / 2, y + imageHeight / 2, {
+            align: "center",
+          });
+          pdf.setTextColor(0, 0, 0); // Reset text color
+        }
+      }
+    }
+
+    pdf.save("mint-follower-report.pdf");
   };
 
   const resetAll = () => {
@@ -570,7 +836,7 @@ export default function Home() {
 
             {images.some((img) => img.followerData.length > 0) && (
               <button
-                onClick={generatePDF}
+                onClick={() => generatePDF()}
                 className="bg-green-600 hover:bg-green-700 text-white px-6 py-3 rounded-lg font-semibold transition-colors"
               >
                 Generate PDF Report
