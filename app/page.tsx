@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useCallback } from "react";
+import { useState, useCallback, useEffect } from "react";
 import { useDropzone } from "react-dropzone";
 import jsPDF from "jspdf";
 import OpenAI from "openai";
@@ -11,6 +11,11 @@ interface FollowerData {
   exactCount: number | null;
   uiDisplay: string | null;
   error?: string;
+  accountName?: string;
+  isVerified?: boolean;
+  isPrivate?: boolean;
+  followingCount?: number | null;
+  postsCount?: number | null;
 }
 
 interface ProcessedImage {
@@ -26,10 +31,68 @@ export default function Home() {
   const [isProcessing, setIsProcessing] = useState(false);
   const [currentStep, setCurrentStep] = useState<string>("");
   const [apiKey, setApiKey] = useState<string>("");
-  const [scrapflyKey, setScrapflyKey] = useState<string>("");
+  const [brightdataKey, setBrightdataKey] = useState<string>("");
   const [cropTop, setCropTop] = useState<number>(165);
   const [cropBottom, setCropBottom] = useState<number>(280);
   const [pdfDate, setPdfDate] = useState<string>("");
+  const [isSettingsModalOpen, setIsSettingsModalOpen] = useState(false);
+  const [selectedImageModal, setSelectedImageModal] = useState<{
+    dataUrl: string;
+    index: number;
+  } | null>(null);
+
+  // Handle ESC key to close modals
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        if (selectedImageModal) {
+          setSelectedImageModal(null);
+        } else if (isSettingsModalOpen) {
+          setIsSettingsModalOpen(false);
+        }
+      }
+    };
+
+    document.addEventListener("keydown", handleKeyDown);
+    return () => document.removeEventListener("keydown", handleKeyDown);
+  }, [selectedImageModal, isSettingsModalOpen]);
+
+  // Load API keys from localStorage on component mount
+  useEffect(() => {
+    if (typeof window !== "undefined") {
+      const savedOpenAIKey = localStorage.getItem("openai-api-key");
+      const savedBrightDataKey = localStorage.getItem("brightdata-api-key");
+
+      if (savedOpenAIKey) {
+        setApiKey(savedOpenAIKey);
+      }
+      if (savedBrightDataKey) {
+        setBrightdataKey(savedBrightDataKey);
+      }
+    }
+  }, []);
+
+  // Save OpenAI API key to localStorage whenever it changes
+  useEffect(() => {
+    if (typeof window !== "undefined") {
+      if (apiKey) {
+        localStorage.setItem("openai-api-key", apiKey);
+      } else {
+        localStorage.removeItem("openai-api-key");
+      }
+    }
+  }, [apiKey]);
+
+  // Save BrightData API key to localStorage whenever it changes
+  useEffect(() => {
+    if (typeof window !== "undefined") {
+      if (brightdataKey) {
+        localStorage.setItem("brightdata-api-key", brightdataKey);
+      } else {
+        localStorage.removeItem("brightdata-api-key");
+      }
+    }
+  }, [brightdataKey]);
 
   const cropImageOnUpload = useCallback(
     (imageDataUrl: string): Promise<string> => {
@@ -299,6 +362,11 @@ export default function Home() {
   ): Promise<{
     exactCount: number | null;
     uiDisplay: string | null;
+    accountName?: string;
+    isVerified?: boolean;
+    isPrivate?: boolean;
+    followingCount?: number | null;
+    postsCount?: number | null;
   } | null> => {
     try {
       const response = await fetch("/api/followers", {
@@ -308,7 +376,7 @@ export default function Home() {
         },
         body: JSON.stringify({
           username,
-          scrapflyKey,
+          brightdataKey,
           openaiKey: apiKey,
         }),
       });
@@ -324,12 +392,31 @@ export default function Home() {
         console.log(
           `Mock data for @${username}: ${data.followerCount} followers`
         );
-        return { exactCount: data.followerCount, uiDisplay: null };
+        return {
+          exactCount: data.followerCount,
+          uiDisplay: null,
+          accountName: username,
+          isVerified: false,
+          isPrivate: false,
+          followingCount: null,
+          postsCount: null,
+        };
       } else {
         console.log(`Real data for @${username}:`);
         console.log(`  Exact count: ${data.exactCount}`);
         console.log(`  UI display: ${data.uiDisplay}`);
-        return { exactCount: data.exactCount, uiDisplay: data.uiDisplay };
+        console.log(`  Account name: ${data.accountName}`);
+        console.log(`  Verified: ${data.isVerified}`);
+        console.log(`  Private: ${data.isPrivate}`);
+        return {
+          exactCount: data.exactCount,
+          uiDisplay: data.uiDisplay,
+          accountName: data.accountName,
+          isVerified: data.isVerified,
+          isPrivate: data.isPrivate,
+          followingCount: data.followingCount,
+          postsCount: data.postsCount,
+        };
       }
     } catch (error) {
       console.error("Error looking up follower count for", username, error);
@@ -343,57 +430,56 @@ export default function Home() {
     setIsProcessing(true);
 
     try {
-      for (let i = 0; i < images.length; i++) {
-        setCurrentStep(`Processing image ${i + 1} of ${images.length}...`);
+      // Only process the first image
+      setCurrentStep(`Processing first image...`);
 
-        // Extract account names from image using AI
-        const extractedNames = await extractAccountNamesFromImage(
-          images[i].dataUrl
-        );
+      // Extract account names from the first image using AI
+      const extractedNames = await extractAccountNamesFromImage(
+        images[0].dataUrl
+      );
 
-        // Look up follower counts
-        setCurrentStep(`Looking up follower data for image ${i + 1}...`);
-        const followerData: FollowerData[] = [];
+      // Look up follower counts only for the first image and first username
+      setCurrentStep(`Looking up follower data...`);
+      const followerData: FollowerData[] = [];
 
-        // Only lookup follower data for the first image
-        if (i === 0) {
-          for (const name of extractedNames) {
-            setCurrentStep(`Looking up @${name}...`);
-            const followerInfo = await lookupFollowerCount(name);
-            if (followerInfo) {
-              followerData.push({
-                name,
-                exactCount: followerInfo.exactCount,
-                uiDisplay: followerInfo.uiDisplay,
-                error:
-                  followerInfo.exactCount === null &&
-                  followerInfo.uiDisplay === null
-                    ? "Could not fetch data"
-                    : undefined,
-              });
-            } else {
-              followerData.push({
-                name,
-                exactCount: null,
-                uiDisplay: null,
-                error: "Could not fetch data",
-              });
-            }
-          }
+      if (extractedNames.length > 0) {
+        const name = extractedNames[0]; // Only process the first username
+        setCurrentStep(`Looking up @${name}...`);
+        const followerInfo = await lookupFollowerCount(name);
+        if (followerInfo) {
+          followerData.push({
+            name,
+            exactCount: followerInfo.exactCount,
+            uiDisplay: followerInfo.uiDisplay,
+            accountName: followerInfo.accountName,
+            isVerified: followerInfo.isVerified,
+            isPrivate: followerInfo.isPrivate,
+            followingCount: followerInfo.followingCount,
+            postsCount: followerInfo.postsCount,
+            error:
+              followerInfo.exactCount === null &&
+              followerInfo.uiDisplay === null
+                ? "Could not fetch data"
+                : undefined,
+          });
         } else {
-          // For subsequent images, just note that they're processed but don't lookup data
-          setCurrentStep(
-            `Processed image ${i + 1} - using data from first image`
-          );
+          followerData.push({
+            name,
+            exactCount: null,
+            uiDisplay: null,
+            error: "Could not fetch data",
+          });
         }
-
-        // Update the image data
-        setImages((prev) =>
-          prev.map((img, index) =>
-            index === i ? { ...img, extractedNames, followerData } : img
-          )
-        );
       }
+
+      // Update only the first image with the extracted data
+      setImages((prev) =>
+        prev.map((img, index) =>
+          index === 0 ? { ...img, extractedNames, followerData } : img
+        )
+      );
+
+      setCurrentStep("Analysis complete!");
     } catch (error) {
       console.error("Processing error:", error);
     } finally {
@@ -439,17 +525,8 @@ export default function Home() {
       userName = firstImage.extractedNames[0];
     }
 
-    let isFirstPage = true;
-
-    // Process all images in chunks of 4
-    for (let chunkStart = 0; chunkStart < images.length; chunkStart += 4) {
-      if (!isFirstPage) {
-        pdf.addPage();
-      }
-      isFirstPage = false;
-
-      const imageChunk = images.slice(chunkStart, chunkStart + 4);
-
+    // Helper function to add header to each page
+    const addHeader = async () => {
       // Header - MINT Logo
       try {
         // Load the MINT logo
@@ -544,173 +621,174 @@ export default function Home() {
       pdf.text(`Followers: ${followerCount}`, pageWidth / 2, 64, {
         align: "center",
       });
+    };
 
-      // Calculate grid layout for images
+    // Process each image on its own page
+    for (let i = 0; i < images.length; i++) {
+      if (i > 0) {
+        pdf.addPage();
+      }
+
+      // Add header to each page
+      await addHeader();
+
+      // Calculate single image layout (much larger now)
       const startY = 85;
       const margin = 20;
       const availableHeight = pageHeight - startY - margin;
       const availableWidth = pageWidth - margin * 2;
 
-      let cols = Math.min(2, imageChunk.length);
-      let rows = Math.ceil(imageChunk.length / cols);
+      // Center the image on the page
+      const maxImageWidth = availableWidth;
+      const maxImageHeight = availableHeight;
 
-      // Special case for 3 images: 2 on top, 1 centered below
-      if (imageChunk.length === 3) {
-        cols = 2;
-        rows = 2;
-      }
+      const image = images[i];
 
-      const imageWidth = availableWidth / cols - 10;
-      const imageHeight = availableHeight / rows - 10;
+      try {
+        // Create a promise to handle image loading
+        await new Promise<void>((resolve, reject) => {
+          const img = new Image();
 
-      // Place images
-      for (let i = 0; i < imageChunk.length; i++) {
-        const image = imageChunk[i];
-        const row = Math.floor(i / cols);
-        const col = i % cols;
+          img.onload = () => {
+            try {
+              // Log image dimensions for verification
+              console.log(
+                `PDF Image ${i + 1}: ${img.width}x${img.height}px (using ${
+                  image.originalDataUrl ? "original high-res" : "processed"
+                } version)`
+              );
 
-        let x = margin + col * (imageWidth + 10);
-        const y = startY + row * (imageHeight + 10);
+              // Create high-resolution cropped canvas
+              const canvas = document.createElement("canvas");
+              const ctx = canvas.getContext("2d")!;
 
-        // Special positioning for 3 images (center the third image)
-        if (imageChunk.length === 3 && i === 2) {
-          x = (pageWidth - imageWidth) / 2;
-        }
+              // Crop settings (using state values)
+              const croppedHeight = img.height - cropTop - cropBottom;
 
-        try {
-          // Create a promise to handle image loading
-          await new Promise<void>((resolve, reject) => {
-            const img = new Image();
+              // If image is too small to crop, use full image
+              if (croppedHeight <= 0) {
+                // Use full image if can't crop
+                const aspectRatio = img.width / img.height;
+                let finalWidth = maxImageWidth;
+                let finalHeight = maxImageHeight;
 
-            img.onload = () => {
-              try {
-                // Log image dimensions for verification
-                console.log(
-                  `PDF Image ${i + 1}: ${img.width}x${img.height}px (using ${
-                    image.originalDataUrl ? "original high-res" : "processed"
-                  } version)`
-                );
-
-                // Create high-resolution cropped canvas
-                const canvas = document.createElement("canvas");
-                const ctx = canvas.getContext("2d")!;
-
-                // Crop settings (using state values)
-                const croppedHeight = img.height - cropTop - cropBottom;
-
-                // If image is too small to crop, use full image
-                if (croppedHeight <= 0) {
-                  // Use full image if can't crop
-                  const aspectRatio = img.width / img.height;
-                  let finalWidth = imageWidth;
-                  let finalHeight = imageHeight;
-
-                  if (aspectRatio > imageWidth / imageHeight) {
-                    finalHeight = finalWidth / aspectRatio;
-                  } else {
-                    finalWidth = finalHeight * aspectRatio;
-                  }
-
-                  const centerX = x + (imageWidth - finalWidth) / 2;
-                  const centerY = y + (imageHeight - finalHeight) / 2;
-
-                  // High-resolution rendering
-                  const scale = 3;
-                  canvas.width = finalWidth * scale;
-                  canvas.height = finalHeight * scale;
-                  ctx.scale(scale, scale);
-                  ctx.imageSmoothingEnabled = true;
-                  ctx.imageSmoothingQuality = "high";
-                  ctx.drawImage(img, 0, 0, finalWidth, finalHeight);
-
-                  const imageData = canvas.toDataURL("image/png", 1.0);
-                  pdf.addImage(
-                    imageData,
-                    "PNG",
-                    centerX,
-                    centerY,
-                    finalWidth,
-                    finalHeight
-                  );
+                if (aspectRatio > maxImageWidth / maxImageHeight) {
+                  finalHeight = finalWidth / aspectRatio;
                 } else {
-                  // Crop the image at full resolution
-                  const croppedAspectRatio = img.width / croppedHeight;
-                  let finalWidth = imageWidth;
-                  let finalHeight = imageHeight;
-
-                  if (croppedAspectRatio > imageWidth / imageHeight) {
-                    finalHeight = finalWidth / croppedAspectRatio;
-                  } else {
-                    finalWidth = finalHeight * croppedAspectRatio;
-                  }
-
-                  const centerX = x + (imageWidth - finalWidth) / 2;
-                  const centerY = y + (imageHeight - finalHeight) / 2;
-
-                  // High-resolution rendering with crop
-                  const scale = 10;
-                  canvas.width = finalWidth * scale;
-                  canvas.height = finalHeight * scale;
-                  ctx.scale(scale, scale);
-                  ctx.imageSmoothingEnabled = true;
-                  ctx.imageSmoothingQuality = "high";
-
-                  // Draw the cropped portion of the original high-res image
-                  ctx.drawImage(
-                    img,
-                    0,
-                    cropTop,
-                    img.width,
-                    croppedHeight, // source: crop from original
-                    0,
-                    0,
-                    finalWidth,
-                    finalHeight // destination: fit to final size
-                  );
-
-                  const imageData = canvas.toDataURL("image/png", 1.0);
-                  pdf.addImage(
-                    imageData,
-                    "PNG",
-                    centerX,
-                    centerY,
-                    finalWidth,
-                    finalHeight
-                  );
+                  finalWidth = finalHeight * aspectRatio;
                 }
 
-                resolve();
-              } catch (error) {
-                console.error("Error processing image:", error);
-                reject(error);
+                const centerX = margin + (maxImageWidth - finalWidth) / 2;
+                const centerY = startY + (maxImageHeight - finalHeight) / 2;
+
+                // High-resolution rendering
+                const scale = 3;
+                canvas.width = finalWidth * scale;
+                canvas.height = finalHeight * scale;
+                ctx.scale(scale, scale);
+                ctx.imageSmoothingEnabled = true;
+                ctx.imageSmoothingQuality = "high";
+                ctx.drawImage(img, 0, 0, finalWidth, finalHeight);
+
+                const imageData = canvas.toDataURL("image/png", 1.0);
+                pdf.addImage(
+                  imageData,
+                  "PNG",
+                  centerX,
+                  centerY,
+                  finalWidth,
+                  finalHeight
+                );
+              } else {
+                // Crop the image at full resolution
+                const croppedAspectRatio = img.width / croppedHeight;
+                let finalWidth = maxImageWidth;
+                let finalHeight = maxImageHeight;
+
+                if (croppedAspectRatio > maxImageWidth / maxImageHeight) {
+                  finalHeight = finalWidth / croppedAspectRatio;
+                } else {
+                  finalWidth = finalHeight * croppedAspectRatio;
+                }
+
+                const centerX = margin + (maxImageWidth - finalWidth) / 2;
+                const centerY = startY + (maxImageHeight - finalHeight) / 2;
+
+                // High-resolution rendering with crop
+                const scale = 10;
+                canvas.width = finalWidth * scale;
+                canvas.height = finalHeight * scale;
+                ctx.scale(scale, scale);
+                ctx.imageSmoothingEnabled = true;
+                ctx.imageSmoothingQuality = "high";
+
+                // Draw the cropped portion of the original high-res image
+                ctx.drawImage(
+                  img,
+                  0,
+                  cropTop,
+                  img.width,
+                  croppedHeight, // source: crop from original
+                  0,
+                  0,
+                  finalWidth,
+                  finalHeight // destination: fit to final size
+                );
+
+                const imageData = canvas.toDataURL("image/png", 1.0);
+                pdf.addImage(
+                  imageData,
+                  "PNG",
+                  centerX,
+                  centerY,
+                  finalWidth,
+                  finalHeight
+                );
               }
-            };
 
-            img.onerror = () => {
-              console.error("Error loading image");
-              reject(new Error("Image load failed"));
-            };
+              resolve();
+            } catch (error) {
+              console.error("Error processing image:", error);
+              reject(error);
+            }
+          };
 
-            // Always use original high-res image for PDF
-            img.src = image.originalDataUrl || image.dataUrl;
-          });
-        } catch (error) {
-          console.error("Error adding image to PDF:", error);
-          // Add placeholder rectangle if image fails
-          pdf.setDrawColor(200, 200, 200);
-          pdf.setFillColor(240, 240, 240);
-          pdf.rect(x, y, imageWidth, imageHeight, "F");
-          pdf.setFontSize(10);
-          pdf.setTextColor(100, 100, 100);
-          pdf.text("Image Error", x + imageWidth / 2, y + imageHeight / 2, {
-            align: "center",
-          });
-          pdf.setTextColor(0, 0, 0); // Reset text color
-        }
+          img.onerror = () => {
+            console.error("Error loading image");
+            reject(new Error("Image load failed"));
+          };
+
+          // Always use original high-res image for PDF
+          img.src = image.originalDataUrl || image.dataUrl;
+        });
+      } catch (error) {
+        console.error("Error adding image to PDF:", error);
+        // Add placeholder rectangle if image fails
+        const centerX = margin + (maxImageWidth - 100) / 2;
+        const centerY = startY + (maxImageHeight - 50) / 2;
+        pdf.setDrawColor(200, 200, 200);
+        pdf.setFillColor(240, 240, 240);
+        pdf.rect(centerX, centerY, 100, 50, "F");
+        pdf.setFontSize(10);
+        pdf.setTextColor(100, 100, 100);
+        pdf.text("Image Error", centerX + 50, centerY + 25, {
+          align: "center",
+        });
+        pdf.setTextColor(0, 0, 0); // Reset text color
       }
     }
 
-    pdf.save("mint-follower-report.pdf");
+    // Generate filename in requested format: "YYYYMMDD - @handle - [clipping number] x Instagram story - Reach:[follower_amount].pdf"
+    const getFormattedDate = () => {
+      const dateToUse = pdfDate ? new Date(pdfDate) : new Date();
+      return dateToUse.toISOString().slice(0, 10).replace(/-/g, "");
+    };
+
+    const formattedDate = getFormattedDate();
+    const clippingCount = images.length;
+    const fileName = `${formattedDate} - @${userName} - ${clippingCount} x Instagram story - Reach:${followerCount}.pdf`;
+
+    pdf.save(fileName);
   };
 
   const resetAll = () => {
@@ -718,171 +796,280 @@ export default function Home() {
     setIsProcessing(false);
     setCurrentStep("");
     setPdfDate("");
+    setApiKey("");
+    setBrightdataKey("");
+
+    // Clear API keys from localStorage
+    if (typeof window !== "undefined") {
+      localStorage.removeItem("openai-api-key");
+      localStorage.removeItem("brightdata-api-key");
+    }
   };
 
   return (
     <div className="min-h-screen bg-gradient-to-br from-purple-50 to-blue-50 p-8">
       <div className="max-w-6xl mx-auto">
         <div className="text-center mb-8">
-          <h1 className="text-4xl font-bold text-gray-900 mb-4">
-            Instagram Follower Report
-          </h1>
+          <div className="flex justify-between items-start mb-4">
+            <div className="flex-1"></div>
+            <div className="flex-1">
+              <h1 className="text-4xl font-bold text-gray-900">
+                Instagram Follower Report
+              </h1>
+            </div>
+            <div className="flex-1 flex justify-end">
+              <button
+                onClick={() => setIsSettingsModalOpen(true)}
+                className={`px-4 py-2 rounded-lg font-medium transition-colors flex items-center gap-2 ${
+                  apiKey
+                    ? "bg-green-100 hover:bg-green-200 text-green-700"
+                    : "bg-gray-100 hover:bg-gray-200 text-gray-700"
+                }`}
+              >
+                ⚙️ Settings
+                {apiKey && <span className="text-green-600">✓</span>}
+              </button>
+            </div>
+          </div>
           <p className="text-gray-600 text-lg">
             Upload Instagram story screenshots to extract follower names and
             generate reports
           </p>
         </div>
 
-        {/* API Key Input */}
-        <div className="mb-8">
-          <div className="bg-white rounded-lg shadow-lg p-6">
-            <h2 className="text-xl font-semibold text-gray-900 mb-4">
-              OpenAI API Configuration
-            </h2>
-            <div className="space-y-4">
-              <div>
-                <label
-                  htmlFor="apiKey"
-                  className="block text-sm font-medium text-gray-700 mb-2"
-                >
-                  OpenAI API Key
-                </label>
-                <input
-                  type="password"
-                  id="apiKey"
-                  value={apiKey}
-                  onChange={(e) => setApiKey(e.target.value)}
-                  placeholder="sk-..."
-                  className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
-                />
-                <p className="mt-2 text-sm text-gray-500">
-                  Enter your OpenAI API key to use AI image analysis. Get one at{" "}
-                  <a
-                    href="https://platform.openai.com/api-keys"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="text-blue-600 hover:underline"
+        {/* Settings Modal */}
+        {isSettingsModalOpen && (
+          <div
+            className="fixed inset-0 bg-black/80 flex items-center justify-center z-50 p-4"
+            onClick={(e) => {
+              if (e.target === e.currentTarget) {
+                setIsSettingsModalOpen(false);
+              }
+            }}
+          >
+            <div className="bg-white rounded-lg shadow-xl max-w-2xl w-full max-h-[90vh] overflow-y-auto">
+              <div className="p-6">
+                {/* Modal Header */}
+                <div className="flex justify-between items-center mb-6">
+                  <h2 className="text-2xl font-bold text-gray-900">Settings</h2>
+                  <button
+                    onClick={() => setIsSettingsModalOpen(false)}
+                    className="text-gray-400 hover:text-gray-600 text-xl font-bold w-8 h-8 flex items-center justify-center rounded-full hover:bg-gray-100"
                   >
-                    platform.openai.com
-                  </a>
-                </p>
-              </div>
-              <div>
-                <label
-                  htmlFor="scrapflyKey"
-                  className="block text-sm font-medium text-gray-700 mb-2"
-                >
-                  ScrapFly API Key (Optional)
-                </label>
-                <input
-                  type="password"
-                  id="scrapflyKey"
-                  value={scrapflyKey}
-                  onChange={(e) => setScrapflyKey(e.target.value)}
-                  placeholder="scp-..."
-                  className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
-                />
-                <p className="mt-2 text-sm text-gray-500">
-                  Enter your ScrapFly API key for real Instagram follower
-                  counts. Get one at{" "}
-                  <a
-                    href="https://scrapfly.io"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="text-blue-600 hover:underline"
+                    ×
+                  </button>
+                </div>
+
+                {/* API Configuration */}
+                <div className="mb-6">
+                  <div className="flex items-center justify-between mb-4">
+                    <h3 className="text-lg font-semibold text-gray-900">
+                      API Configuration
+                    </h3>
+                    <div className="text-xs text-green-600 bg-green-50 px-2 py-1 rounded-full">
+                      Auto-saved locally
+                    </div>
+                  </div>
+                  <div className="space-y-4">
+                    <div>
+                      <label
+                        htmlFor="apiKey"
+                        className="block text-sm font-medium text-gray-700 mb-2"
+                      >
+                        OpenAI API Key *
+                      </label>
+                      <input
+                        type="password"
+                        id="apiKey"
+                        value={apiKey}
+                        onChange={(e) => setApiKey(e.target.value)}
+                        placeholder="sk-..."
+                        className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+                      />
+                      <p className="mt-2 text-sm text-gray-500">
+                        Required for AI image analysis. Get one at{" "}
+                        <a
+                          href="https://platform.openai.com/api-keys"
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="text-blue-600 hover:underline"
+                        >
+                          platform.openai.com
+                        </a>
+                      </p>
+                    </div>
+                    <div>
+                      <label
+                        htmlFor="brightdataKey"
+                        className="block text-sm font-medium text-gray-700 mb-2"
+                      >
+                        BrightData API Key (Optional)
+                      </label>
+                      <input
+                        type="password"
+                        id="brightdataKey"
+                        value={brightdataKey}
+                        onChange={(e) => setBrightdataKey(e.target.value)}
+                        placeholder="Enter your BrightData API key..."
+                        className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+                      />
+                      <p className="mt-2 text-sm text-gray-500">
+                        For real Instagram follower counts. Get one at{" "}
+                        <a
+                          href="https://brightdata.com"
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="text-blue-600 hover:underline"
+                        >
+                          brightdata.com
+                        </a>{" "}
+                        (without this, mock data will be used)
+                      </p>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Image Crop Settings */}
+                <div className="mb-6">
+                  <h3 className="text-lg font-semibold text-gray-900 mb-4">
+                    Image Crop Settings
+                  </h3>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    <div>
+                      <label
+                        htmlFor="cropTop"
+                        className="block text-sm font-medium text-gray-700 mb-2"
+                      >
+                        Crop Top (pixels)
+                      </label>
+                      <input
+                        type="number"
+                        id="cropTop"
+                        value={cropTop}
+                        onChange={(e) => setCropTop(Number(e.target.value))}
+                        min="0"
+                        className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+                      />
+                      <p className="mt-1 text-xs text-gray-500">
+                        Pixels to crop from the top of images
+                      </p>
+                    </div>
+                    <div>
+                      <label
+                        htmlFor="cropBottom"
+                        className="block text-sm font-medium text-gray-700 mb-2"
+                      >
+                        Crop Bottom (pixels)
+                      </label>
+                      <input
+                        type="number"
+                        id="cropBottom"
+                        value={cropBottom}
+                        onChange={(e) => setCropBottom(Number(e.target.value))}
+                        min="0"
+                        className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+                      />
+                      <p className="mt-1 text-xs text-gray-500">
+                        Pixels to crop from the bottom of images
+                      </p>
+                    </div>
+                  </div>
+                  <div className="mt-4 p-3 bg-blue-50 rounded-lg border border-blue-200">
+                    <p className="text-blue-800 text-sm">
+                      <strong>Tip:</strong> Adjust these values to fine-tune
+                      which part of your Instagram screenshots are analyzed and
+                      included in the PDF. Higher values crop more content.
+                    </p>
+                  </div>
+                </div>
+
+                {/* PDF Date Setting */}
+                <div className="mb-6">
+                  <h3 className="text-lg font-semibold text-gray-900 mb-4">
+                    PDF Report Date
+                  </h3>
+                  <div>
+                    <label
+                      htmlFor="pdfDate"
+                      className="block text-sm font-medium text-gray-700 mb-2"
+                    >
+                      Report Date (optional)
+                    </label>
+                    <input
+                      type="date"
+                      id="pdfDate"
+                      value={pdfDate}
+                      onChange={(e) => setPdfDate(e.target.value)}
+                      className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+                    />
+                    <p className="mt-2 text-sm text-gray-500">
+                      Leave empty to use today&apos;s date. This date will
+                      appear at the top of all PDF pages.
+                    </p>
+                  </div>
+                </div>
+
+                {/* Modal Footer */}
+                <div className="flex justify-end gap-3 pt-4 border-t border-gray-200">
+                  <button
+                    onClick={() => setIsSettingsModalOpen(false)}
+                    className="px-4 py-2 text-gray-600 hover:text-gray-800 font-medium"
                   >
-                    scrapfly.io
-                  </a>{" "}
-                  (without this, mock follower data will be used)
-                </p>
+                    Cancel
+                  </button>
+                  <button
+                    onClick={() => setIsSettingsModalOpen(false)}
+                    className="bg-blue-600 hover:bg-blue-700 text-white px-6 py-2 rounded-lg font-medium transition-colors"
+                  >
+                    Save Settings
+                  </button>
+                </div>
               </div>
             </div>
           </div>
-        </div>
+        )}
 
-        {/* Crop Settings */}
-        <div className="mb-8">
-          <div className="bg-white rounded-lg shadow-lg p-6">
-            <h2 className="text-xl font-semibold text-gray-900 mb-4">
-              Image Crop Settings
-            </h2>
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <div>
-                <label
-                  htmlFor="cropTop"
-                  className="block text-sm font-medium text-gray-700 mb-2"
-                >
-                  Crop Top (pixels)
-                </label>
-                <input
-                  type="number"
-                  id="cropTop"
-                  value={cropTop}
-                  onChange={(e) => setCropTop(Number(e.target.value))}
-                  min="0"
-                  className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
-                />
-                <p className="mt-1 text-xs text-gray-500">
-                  Pixels to crop from the top of images
-                </p>
-              </div>
-              <div>
-                <label
-                  htmlFor="cropBottom"
-                  className="block text-sm font-medium text-gray-700 mb-2"
-                >
-                  Crop Bottom (pixels)
-                </label>
-                <input
-                  type="number"
-                  id="cropBottom"
-                  value={cropBottom}
-                  onChange={(e) => setCropBottom(Number(e.target.value))}
-                  min="0"
-                  className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
-                />
-                <p className="mt-1 text-xs text-gray-500">
-                  Pixels to crop from the bottom of images
-                </p>
-              </div>
-            </div>
-            <div className="mt-4 p-3 bg-blue-50 rounded-lg border border-blue-200">
-              <p className="text-blue-800 text-sm">
-                <strong>Tip:</strong> Adjust these values to fine-tune which
-                part of your Instagram screenshots are analyzed and included in
-                the PDF. Higher values crop more content.
-              </p>
-            </div>
-          </div>
-        </div>
-
-        {/* PDF Date Setting */}
-        <div className="mb-8">
-          <div className="bg-white rounded-lg shadow-lg p-6">
-            <h2 className="text-xl font-semibold text-gray-900 mb-4">
-              PDF Report Date
-            </h2>
-            <div>
-              <label
-                htmlFor="pdfDate"
-                className="block text-sm font-medium text-gray-700 mb-2"
+        {/* Full Size Image Modal */}
+        {selectedImageModal && (
+          <div
+            className="fixed inset-0 bg-black/80 flex items-center justify-center z-50 p-4"
+            onClick={(e) => {
+              if (e.target === e.currentTarget) {
+                setSelectedImageModal(null);
+              }
+            }}
+          >
+            <div className="relative max-w-sm mx-auto">
+              {/* Close button */}
+              <button
+                onClick={() => setSelectedImageModal(null)}
+                className="absolute -top-12 right-0 text-white hover:text-gray-300 text-xl font-bold w-10 h-10 flex items-center justify-center rounded-full hover:bg-white hover:bg-opacity-20 transition-all z-10"
               >
-                Report Date (optional)
-              </label>
-              <input
-                type="date"
-                id="pdfDate"
-                value={pdfDate}
-                onChange={(e) => setPdfDate(e.target.value)}
-                className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
-              />
-              <p className="mt-2 text-sm text-gray-500">
-                Leave empty to use today&apos;s date. This date will appear at
-                the top of all PDF pages.
-              </p>
+                ×
+              </button>
+
+              {/* Image */}
+              <div className="aspect-[9/16] bg-black rounded-lg overflow-hidden shadow-2xl">
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img
+                  src={selectedImageModal.dataUrl}
+                  alt={`Screenshot ${selectedImageModal.index + 1} - Full Size`}
+                  className="w-full h-full object-cover"
+                />
+              </div>
+
+              {/* Image info */}
+              <div className="text-center mt-4">
+                <p className="text-white text-sm">
+                  Screenshot {selectedImageModal.index + 1}
+                </p>
+                <p className="text-gray-300 text-xs mt-1">
+                  Press ESC or click outside to close
+                </p>
+              </div>
             </div>
           </div>
-        </div>
+        )}
 
         {/* Upload Area */}
         <div
@@ -933,14 +1120,22 @@ export default function Home() {
         {images.length > 0 && (
           <div className="flex gap-4 mb-8 flex-wrap">
             <button
-              onClick={processImages}
-              disabled={isProcessing || !apiKey}
-              className="bg-blue-600 hover:bg-blue-700 disabled:bg-gray-400 text-white px-6 py-3 rounded-lg font-semibold transition-colors"
+              onClick={
+                !apiKey ? () => setIsSettingsModalOpen(true) : processImages
+              }
+              disabled={isProcessing}
+              className={`px-6 py-3 rounded-lg font-semibold transition-colors ${
+                isProcessing
+                  ? "bg-gray-400 text-white cursor-not-allowed"
+                  : !apiKey
+                  ? "bg-orange-600 hover:bg-orange-700 text-white"
+                  : "bg-blue-600 hover:bg-blue-700 text-white"
+              }`}
             >
               {isProcessing
                 ? "Processing..."
                 : !apiKey
-                ? "Enter API Key First"
+                ? "⚙️ Enter API Key First"
                 : "Extract Follower Data"}
             </button>
 
@@ -962,6 +1157,208 @@ export default function Home() {
           </div>
         )}
 
+        {/* Account Information Section */}
+        {images.length > 0 && images[0].followerData.length > 0 && (
+          <div className="mb-8">
+            <div className="bg-white rounded-lg shadow-lg p-6">
+              <h2 className="text-2xl font-bold text-gray-900 mb-6">
+                Account Information
+              </h2>
+              {images[0].followerData.map((follower, index) => (
+                <div
+                  key={index}
+                  className="border-b last:border-b-0 pb-6 last:pb-0 mb-6 last:mb-0"
+                >
+                  {/* Account Header */}
+                  <div className="flex items-center gap-3 mb-4">
+                    <h3 className="text-xl font-semibold text-gray-900">
+                      @{follower.accountName || follower.name}
+                    </h3>
+                    <div className="flex items-center gap-2">
+                      {follower.isVerified && (
+                        <span className="inline-flex items-center px-2 py-1 rounded-full text-xs font-medium bg-blue-100 text-blue-800">
+                          <span className="text-blue-600 mr-1">✓</span>
+                          Verified
+                        </span>
+                      )}
+                      {follower.isPrivate && (
+                        <span className="inline-flex items-center px-2 py-1 rounded-full text-xs font-medium bg-gray-100 text-gray-800">
+                          <span className="text-gray-600 mr-1">🔒</span>
+                          Private
+                        </span>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Account Stats Grid */}
+                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
+                    {/* Followers */}
+                    <div className="bg-gradient-to-br from-blue-50 to-blue-100 rounded-lg p-4">
+                      <div className="flex items-center justify-between">
+                        <div>
+                          <p className="text-sm font-medium text-blue-600 mb-1">
+                            Followers
+                          </p>
+                          <p className="text-2xl font-bold text-blue-900">
+                            {follower.exactCount
+                              ? follower.exactCount.toLocaleString()
+                              : "N/A"}
+                          </p>
+                          {follower.uiDisplay && (
+                            <p className="text-xs text-blue-700 mt-1">
+                              UI Display: {follower.uiDisplay}
+                            </p>
+                          )}
+                        </div>
+                        <div className="text-blue-400 text-2xl">👥</div>
+                      </div>
+                    </div>
+
+                    {/* Following */}
+                    <div className="bg-gradient-to-br from-green-50 to-green-100 rounded-lg p-4">
+                      <div className="flex items-center justify-between">
+                        <div>
+                          <p className="text-sm font-medium text-green-600 mb-1">
+                            Following
+                          </p>
+                          <p className="text-2xl font-bold text-green-900">
+                            {follower.followingCount !== null &&
+                            follower.followingCount !== undefined
+                              ? follower.followingCount.toLocaleString()
+                              : "N/A"}
+                          </p>
+                        </div>
+                        <div className="text-green-400 text-2xl">➕</div>
+                      </div>
+                    </div>
+
+                    {/* Posts */}
+                    <div className="bg-gradient-to-br from-purple-50 to-purple-100 rounded-lg p-4">
+                      <div className="flex items-center justify-between">
+                        <div>
+                          <p className="text-sm font-medium text-purple-600 mb-1">
+                            Posts
+                          </p>
+                          <p className="text-2xl font-bold text-purple-900">
+                            {follower.postsCount !== null &&
+                            follower.postsCount !== undefined
+                              ? follower.postsCount.toLocaleString()
+                              : "N/A"}
+                          </p>
+                        </div>
+                        <div className="text-purple-400 text-2xl">📸</div>
+                      </div>
+                    </div>
+
+                    {/* Account Status */}
+                    <div className="bg-gradient-to-br from-gray-50 to-gray-100 rounded-lg p-4">
+                      <div className="flex items-center justify-between">
+                        <div>
+                          <p className="text-sm font-medium text-gray-600 mb-1">
+                            Status
+                          </p>
+                          <div className="space-y-1">
+                            <div className="flex items-center gap-2">
+                              <div
+                                className={`w-2 h-2 rounded-full ${
+                                  follower.isVerified
+                                    ? "bg-blue-500"
+                                    : "bg-gray-300"
+                                }`}
+                              ></div>
+                              <span className="text-xs text-gray-700">
+                                {follower.isVerified
+                                  ? "Verified"
+                                  : "Not Verified"}
+                              </span>
+                            </div>
+                            <div className="flex items-center gap-2">
+                              <div
+                                className={`w-2 h-2 rounded-full ${
+                                  follower.isPrivate
+                                    ? "bg-red-500"
+                                    : "bg-green-500"
+                                }`}
+                              ></div>
+                              <span className="text-xs text-gray-700">
+                                {follower.isPrivate ? "Private" : "Public"}
+                              </span>
+                            </div>
+                          </div>
+                        </div>
+                        <div className="text-gray-400 text-2xl">ℹ️</div>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Engagement Metrics */}
+                  {follower.exactCount &&
+                    follower.followingCount !== null &&
+                    follower.followingCount !== undefined && (
+                      <div className="bg-gray-50 rounded-lg p-4">
+                        <h4 className="text-sm font-semibold text-gray-800 mb-3">
+                          Engagement Insights
+                        </h4>
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                          <div>
+                            <p className="text-xs text-gray-600 mb-1">
+                              Following Ratio
+                            </p>
+                            <p className="text-sm font-medium">
+                              {follower.followingCount > 0
+                                ? `${(
+                                    follower.exactCount /
+                                    follower.followingCount
+                                  ).toFixed(2)}:1`
+                                : "N/A"}
+                            </p>
+                            <p className="text-xs text-gray-500">
+                              (Followers per Following)
+                            </p>
+                          </div>
+                          {follower.postsCount !== null &&
+                            follower.postsCount !== undefined &&
+                            follower.postsCount > 0 && (
+                              <div>
+                                <p className="text-xs text-gray-600 mb-1">
+                                  Avg Followers per Post
+                                </p>
+                                <p className="text-sm font-medium">
+                                  {Math.round(
+                                    follower.exactCount / follower.postsCount
+                                  ).toLocaleString()}
+                                </p>
+                                <p className="text-xs text-gray-500">
+                                  (Total followers ÷ Posts)
+                                </p>
+                              </div>
+                            )}
+                        </div>
+                      </div>
+                    )}
+
+                  {/* Error State */}
+                  {follower.error && (
+                    <div className="bg-red-50 border border-red-200 rounded-lg p-4 mt-4">
+                      <div className="flex items-center">
+                        <div className="text-red-400 mr-3">⚠️</div>
+                        <div>
+                          <p className="text-red-800 font-medium">
+                            Data Fetch Error
+                          </p>
+                          <p className="text-red-600 text-sm">
+                            {follower.error}
+                          </p>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
         {/* Images Preview */}
         {images.length > 0 && (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
@@ -970,13 +1367,27 @@ export default function Home() {
                 key={index}
                 className="bg-white rounded-lg shadow-lg overflow-hidden"
               >
-                <div className="aspect-video bg-gray-100 flex items-center justify-center">
+                <div
+                  className="aspect-[9/16] bg-gray-100 cursor-pointer hover:bg-gray-50 transition-colors group relative overflow-hidden flex items-center justify-center"
+                  onClick={() =>
+                    setSelectedImageModal({ dataUrl: image.dataUrl, index })
+                  }
+                >
                   {/* eslint-disable-next-line @next/next/no-img-element */}
                   <img
                     src={image.dataUrl}
                     alt={`Screenshot ${index + 1}`}
                     className="max-w-full max-h-full object-contain"
+                    onError={(e) => {
+                      console.error("Image failed to load:", e);
+                    }}
                   />
+                  {/* Hover overlay */}
+                  <div className="absolute inset-0 bg-black/0  group-hover:bg-black/20 transition-all duration-200 flex items-center justify-center">
+                    <div className="text-white opacity-0 group-hover:opacity-100 transition-opacity duration-200 bg-black bg-opacity-50 px-3 py-1 rounded-full text-sm">
+                      Click to view full size
+                    </div>
+                  </div>
                 </div>
 
                 <div className="p-4">
@@ -984,45 +1395,28 @@ export default function Home() {
                     Screenshot {index + 1}
                   </h3>
 
-                  {image.extractedNames.length > 0 && (
-                    <div className="mb-3">
-                      <p className="text-sm text-gray-600 mb-2">
-                        Extracted names: {image.extractedNames.length}
-                      </p>
-                    </div>
-                  )}
-
-                  {image.followerData.length > 0 && (
+                  {index === 0 ? (
+                    // First image - show processing status
                     <div className="space-y-2">
-                      <p className="text-sm font-medium text-gray-700">
-                        Follower Data:
-                      </p>
-                      <div className="max-h-32 overflow-y-auto">
-                        {image.followerData.map((follower, fIndex) => (
-                          <div
-                            key={fIndex}
-                            className="text-xs text-gray-600 flex justify-between"
-                          >
-                            <span>@{follower.name}</span>
-                            <div className="text-right">
-                              {follower.exactCount ? (
-                                <>
-                                  <div className="font-medium">
-                                    {follower.exactCount.toLocaleString()}
-                                  </div>
-                                  {follower.uiDisplay && (
-                                    <div className="text-xs text-gray-500">
-                                      UI: {follower.uiDisplay}
-                                    </div>
-                                  )}
-                                </>
-                              ) : (
-                                <div>N/A</div>
-                              )}
-                            </div>
-                          </div>
-                        ))}
-                      </div>
+                      {image.extractedNames.length > 0 ? (
+                        <div className="text-sm text-green-600">
+                          ✓ Analyzed ({image.extractedNames.length} names found)
+                        </div>
+                      ) : (
+                        <div className="text-sm text-gray-500">
+                          Ready for analysis
+                        </div>
+                      )}
+                      {image.followerData.length > 0 && (
+                        <div className="text-sm text-blue-600">
+                          ✓ Account data retrieved
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    // Subsequent images - show as screenshot only
+                    <div className="text-sm text-gray-500">
+                      Screenshot only (analysis uses first image)
                     </div>
                   )}
                 </div>
@@ -1072,9 +1466,10 @@ export default function Home() {
           <div className="mt-6 p-4 bg-yellow-50 rounded-lg border border-yellow-200">
             <p className="text-yellow-800 text-sm">
               <strong>Note:</strong> This tool uses OpenAI&apos;s vision API to
-              analyze images and extract account names. With a ScrapFly API key,
-              real Instagram follower counts are retrieved. Otherwise, simulated
-              data is used. All API keys are used client-side and not stored.
+              analyze images and extract account names. With a BrightData API
+              key, real Instagram follower counts are retrieved. Otherwise,
+              simulated data is used. All API keys are used client-side and not
+              stored.
             </p>
           </div>
         </div>

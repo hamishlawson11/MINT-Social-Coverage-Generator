@@ -3,7 +3,7 @@ import OpenAI from "openai";
 
 export async function POST(request: NextRequest) {
   try {
-    const { username, scrapflyKey, openaiKey } = await request.json();
+    const { username, brightdataKey, openaiKey } = await request.json();
 
     if (!username) {
       return NextResponse.json(
@@ -12,8 +12,8 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    if (!scrapflyKey) {
-      // Return mock data if no ScrapFly key
+    if (!brightdataKey) {
+      // Return mock data if no BrightData key
       const mockFollowerCounts = [1234, 5678, 12340, 98765, 234567, 1000000];
       const mockCount =
         mockFollowerCounts[
@@ -26,133 +26,233 @@ export async function POST(request: NextRequest) {
       });
     }
 
-    if (!openaiKey) {
+    // OpenAI key is no longer required since BrightData provides structured data
+    // Keep this check only if brightdataKey is not provided (for mock data functionality)
+    if (!brightdataKey && !openaiKey) {
       return NextResponse.json(
-        { error: "OpenAI API key is required" },
+        { error: "Either BrightData API key or OpenAI API key is required" },
         { status: 400 }
       );
     }
 
-    // Use ScrapFly API directly
+    // Use BrightData API - Step 1: Trigger scraping job
     const instagramUrl = `https://www.instagram.com/${username}/`;
-    const scrapflyApiUrl = "https://api.scrapfly.io/scrape";
-
-    const params = new URLSearchParams({
-      key: scrapflyKey,
-      url: instagramUrl,
-      render_js: "true",
-      country: "US",
-      asp: "true",
-      wait: "3000",
-      "headers[User-Agent]":
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36",
-    });
-
-    const response = await fetch(`${scrapflyApiUrl}?${params.toString()}`);
-
-    if (!response.ok) {
-      return NextResponse.json(
-        {
-          error: `ScrapFly API error: ${response.status} ${response.statusText}`,
-        },
-        { status: 500 }
-      );
-    }
-
-    const scrapflyData = await response.json();
-
-    if (!scrapflyData.result?.content) {
-      return NextResponse.json(
-        { error: "Failed to scrape Instagram page" },
-        { status: 500 }
-      );
-    }
-
-    // Use OpenAI to parse the follower count from the HTML
-    const openai = new OpenAI({ apiKey: openaiKey });
-
-    // Extract a relevant portion of the HTML that likely contains follower info
-    const htmlContent = scrapflyData.result.content;
-    const relevantSection = htmlContent.substring(0, 50000); // Limit to first 50k chars for token efficiency
-
-    // Debug: Log HTML content to console
-    console.log(`HTML content for @${username} (first 2000 chars):`);
-    console.log(htmlContent.substring(0, 2000));
-    console.log("--- End HTML snippet ---");
-
-    const aiResponse = await openai.chat.completions.create({
-      model: "gpt-4o-mini", // Using mini for cost efficiency
-      messages: [
-        {
-          role: "user",
-          content: `Analyze this Instagram profile page HTML and extract BOTH the exact follower count AND the UI display format. Look for:
-
-1. Exact numbers in JSON structures like "edge_followed_by":{"count":23247}
-2. UI display text like "23.3K followers" or "1.2M followers"
-3. Any JavaScript variables containing precise counts
-
-Return BOTH values in this JSON format:
-{
-  "exactCount": NUMBER_FROM_DATA,
-  "uiDisplay": "STRING_AS_SHOWN_IN_UI"
-}
-
-Examples:
-- If data shows count:23247 and UI shows "23.3K" → {"exactCount": 23247, "uiDisplay": "23.3K"}
-- If data shows count:1234567 and UI shows "1.2M" → {"exactCount": 1234567, "uiDisplay": "1.2M"}
-- If only exact count found → {"exactCount": 23247, "uiDisplay": null}
-- If only UI display found → {"exactCount": null, "uiDisplay": "23.3K"}
-
-If you cannot find any follower data, return: {"exactCount": null, "uiDisplay": null}
-
-HTML content:
-${relevantSection}`,
-        },
-      ],
-      max_tokens: 100,
-    });
-
-    const aiContent = aiResponse.choices[0]?.message?.content?.trim();
-
-    if (!aiContent) {
-      return NextResponse.json(
-        { error: "Failed to parse follower count with AI" },
-        { status: 500 }
-      );
-    }
+    const brightdataTriggerUrl =
+      "https://api.brightdata.com/datasets/v3/trigger?dataset_id=gd_l1vikfch901nx3by4&include_errors=true";
 
     try {
-      // Clean up the AI response - remove markdown formatting
-      let cleanContent = aiContent.trim();
+      // Step 1: Trigger the scraping job
+      const triggerResponse = await fetch(brightdataTriggerUrl, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${brightdataKey}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify([{ url: instagramUrl }]),
+      });
 
-      // Remove markdown code blocks if present
-      cleanContent = cleanContent
-        .replace(/```json\s*/g, "")
-        .replace(/```\s*/g, "");
-
-      // Extract JSON object if it's embedded in text
-      const jsonMatch = cleanContent.match(/\{[\s\S]*?\}/);
-      if (jsonMatch) {
-        cleanContent = jsonMatch[0];
+      if (!triggerResponse.ok) {
+        const errorText = await triggerResponse
+          .text()
+          .catch(() => "Unknown error");
+        console.error(
+          `BrightData trigger API error: ${triggerResponse.status} ${triggerResponse.statusText}`,
+          errorText
+        );
+        return NextResponse.json(
+          {
+            error: `BrightData trigger API error: ${triggerResponse.status} ${triggerResponse.statusText}. Check your API key and dataset configuration.`,
+          },
+          { status: 500 }
+        );
       }
 
-      const parsedResult = JSON.parse(cleanContent);
-      const exactCount = parsedResult.exactCount;
-      const uiDisplay = parsedResult.uiDisplay;
+      const triggerData = await triggerResponse.json();
+      console.log("BrightData trigger response:", triggerData);
+
+      if (!triggerData || !triggerData.snapshot_id) {
+        console.error(
+          "BrightData trigger response missing snapshot_id:",
+          triggerData
+        );
+        return NextResponse.json(
+          { error: "Failed to trigger scraping job - no snapshot_id returned" },
+          { status: 500 }
+        );
+      }
+
+      const snapshotId = triggerData.snapshot_id;
+      console.log(`BrightData job triggered, snapshot_id: ${snapshotId}`);
+
+      // Step 2: Poll for results using snapshot_id
+      const snapshotUrl = `https://api.brightdata.com/datasets/v3/snapshot/${snapshotId}?format=json`;
+      const maxRetries = 30; // Wait up to 5 minutes (30 * 10 seconds)
+      const retryDelay = 10000; // 10 seconds between retries
+
+      let attempt = 0;
+      let snapshotData = null;
+
+      while (attempt < maxRetries) {
+        console.log(
+          `Polling attempt ${
+            attempt + 1
+          }/${maxRetries} for snapshot ${snapshotId}`
+        );
+
+        const snapshotResponse = await fetch(snapshotUrl, {
+          headers: {
+            Authorization: `Bearer ${brightdataKey}`,
+          },
+        });
+
+        if (!snapshotResponse.ok) {
+          const errorText = await snapshotResponse
+            .text()
+            .catch(() => "Unknown error");
+          console.error(
+            `BrightData snapshot API error: ${snapshotResponse.status} ${snapshotResponse.statusText}`,
+            errorText
+          );
+
+          // If it's a 404, the snapshot might not be ready yet, continue polling
+          if (snapshotResponse.status === 404 && attempt < maxRetries - 1) {
+            attempt++;
+            await new Promise((resolve) => setTimeout(resolve, retryDelay));
+            continue;
+          }
+
+          return NextResponse.json(
+            {
+              error: `BrightData snapshot API error: ${snapshotResponse.status} ${snapshotResponse.statusText}`,
+            },
+            { status: 500 }
+          );
+        }
+
+        snapshotData = await snapshotResponse.json();
+        console.log(`Snapshot data received:`, snapshotData);
+
+        // Check if data is ready
+        if (
+          snapshotData &&
+          Array.isArray(snapshotData) &&
+          snapshotData.length > 0
+        ) {
+          const result = snapshotData[0];
+          if (result && result.input && result.input.url === instagramUrl) {
+            // Data is ready
+            break;
+          }
+        }
+
+        // If no data yet, wait and retry
+        attempt++;
+        if (attempt < maxRetries) {
+          console.log(
+            `No data ready yet, waiting ${
+              retryDelay / 1000
+            } seconds before retry...`
+          );
+          await new Promise((resolve) => setTimeout(resolve, retryDelay));
+        }
+      }
+
+      if (
+        !snapshotData ||
+        !Array.isArray(snapshotData) ||
+        snapshotData.length === 0
+      ) {
+        console.error(
+          "BrightData snapshot data missing or empty after polling:",
+          snapshotData
+        );
+        return NextResponse.json(
+          {
+            error:
+              "Failed to get scraped data - polling timeout or no data returned",
+          },
+          { status: 500 }
+        );
+      }
+
+      // Get the first result from the array
+      const result = snapshotData[0];
+
+      if (!result) {
+        console.error("BrightData result missing:", result);
+        return NextResponse.json(
+          { error: "Failed to scrape Instagram page - no result in snapshot" },
+          { status: 500 }
+        );
+      }
+
+      // BrightData returns structured JSON data with follower information
+      console.log("BrightData result structure:", Object.keys(result));
+      console.log("BrightData result data:", result);
+
+      // Extract follower data directly from BrightData's structured response
+      if (!result.followers) {
+        console.error(
+          "BrightData result missing followers field. Available fields:",
+          Object.keys(result)
+        );
+        return NextResponse.json(
+          {
+            error:
+              "Failed to get follower count - no followers field in BrightData response",
+          },
+          { status: 500 }
+        );
+      }
+
+      const exactCount = result.followers;
+
+      // Generate UI display format based on the exact count
+      let uiDisplay = null;
+      if (exactCount >= 1000000) {
+        uiDisplay = `${(exactCount / 1000000).toFixed(1)}M`;
+      } else if (exactCount >= 1000) {
+        uiDisplay = `${(exactCount / 1000).toFixed(1)}K`;
+      } else {
+        uiDisplay = exactCount.toString();
+      }
+
+      // Remove trailing .0 for cleaner display
+      uiDisplay = uiDisplay.replace(/\.0([KM])$/, "$1");
+
+      console.log(`Follower data for @${username}:`);
+      console.log(`  Exact count: ${exactCount}`);
+      console.log(`  UI display: ${uiDisplay}`);
+      console.log(
+        `  Account name: ${
+          result.account || result.profile_name || result.full_name || username
+        }`
+      );
 
       return NextResponse.json({
         exactCount: exactCount,
         uiDisplay: uiDisplay,
-        source: "scrapfly+ai",
+        source: "brightdata",
         username,
+        accountName:
+          result.account || result.profile_name || result.full_name || username,
+        isVerified: result.is_verified || false,
+        isPrivate: result.is_private || false,
+        followingCount: result.following || null,
+        postsCount: result.posts_count || null,
       });
-    } catch (parseError) {
-      console.error("Failed to parse AI response:", aiContent);
-      console.error("Parse error:", parseError);
-      return NextResponse.json(
-        { error: "Failed to parse AI response" },
-        { status: 500 }
-      );
+    } catch (fetchError) {
+      if (fetchError instanceof Error && fetchError.name === "AbortError") {
+        console.error("BrightData request timed out");
+        return NextResponse.json(
+          {
+            error:
+              "Request timed out. This might be due to Vercel function limits or BrightData API delays.",
+          },
+          { status: 408 }
+        );
+      }
+      throw fetchError;
     }
   } catch (error) {
     console.error("API Error:", error);
