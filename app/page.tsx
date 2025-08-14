@@ -72,6 +72,8 @@ export default function Home() {
     }
   }, []);
 
+  // test change
+
   // Save OpenAI API key to localStorage whenever it changes
   useEffect(() => {
     if (typeof window !== "undefined") {
