@@ -8,6 +8,27 @@ import {
 } from "./platformDetection";
 import OpenAI from "openai";
 
+// Define the ProcessedImage interface to match the main component
+interface ProcessedImage {
+  file: File;
+  dataUrl: string;
+  originalDataUrl?: string;
+  extractedNames: string[];
+  followerData: Array<{
+    name: string;
+    exactCount: number | null;
+    uiDisplay: string | null;
+    error?: string;
+    accountName?: string;
+    isVerified?: boolean;
+    isPrivate?: boolean;
+    followingCount?: number | null;
+    postsCount?: number | null;
+  }>;
+  platform?: ScreenshotPlatform;
+  detectedUsername?: string;
+}
+
 // Example function showing how to use the new platform detection
 export async function processScreenshotExample(imageDataUrl: string, apiKey: string) {
   try {
@@ -93,7 +114,7 @@ export function getPlatformInfo(platform: ScreenshotPlatform) {
 }
 
 // Example of how to update the main component's image processing
-export function updateImageProcessing(images: any[], setImages: any) {
+export function updateImageProcessing(images: ProcessedImage[], setImages: React.Dispatch<React.SetStateAction<ProcessedImage[]>>) {
   // This would replace the existing onDrop logic
   const onDrop = (acceptedFiles: File[]) => {
     const imageFiles = acceptedFiles.filter((file) =>
@@ -106,7 +127,7 @@ export function updateImageProcessing(images: any[], setImages: any) {
         const originalDataUrl = reader.result as string;
         
         // Initialize with default values (will be updated during processing)
-        setImages((prev: any[]) => [
+        setImages((prev: ProcessedImage[]) => [
           ...prev,
           {
             file,

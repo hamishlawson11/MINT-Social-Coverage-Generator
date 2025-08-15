@@ -102,54 +102,7 @@ export default function Home() {
     }
   }, [brightdataKey]);
 
-  const cropImageOnUpload = useCallback(
-    (imageDataUrl: string): Promise<string> => {
-      return new Promise((resolve) => {
-        const img = new Image();
-        img.onload = () => {
-          const canvas = document.createElement("canvas");
-          const ctx = canvas.getContext("2d")!;
 
-          // Calculate cropped dimensions using state values
-          const croppedHeight = img.height - cropTop - cropBottom;
-
-          // Ensure we have a valid crop area
-          if (croppedHeight <= 0) {
-            // If image is too small, just return the original
-            resolve(imageDataUrl);
-            return;
-          }
-
-          // Use higher resolution canvas for better quality
-          const scale = 2;
-          canvas.width = img.width * scale;
-          canvas.height = croppedHeight * scale;
-          ctx.scale(scale, scale);
-
-          // Enable high-quality rendering
-          ctx.imageSmoothingEnabled = true;
-          ctx.imageSmoothingQuality = "high";
-
-          // Draw the cropped section (middle part of the image)
-          ctx.drawImage(
-            img,
-            0,
-            cropTop,
-            img.width,
-            croppedHeight, // source rectangle (skip top 160px, bottom 280px)
-            0,
-            0,
-            img.width,
-            croppedHeight // destination rectangle
-          );
-
-          resolve(canvas.toDataURL("image/png", 1.0)); // Use PNG with maximum quality
-        };
-        img.src = imageDataUrl;
-      });
-    },
-    [cropTop, cropBottom]
-  );
 
   const onDrop = useCallback(
     (acceptedFiles: File[]) => {
@@ -189,161 +142,13 @@ export default function Home() {
     multiple: true,
   });
 
-  const cropImageTop = (imageDataUrl: string): Promise<string> => {
-    return new Promise((resolve) => {
-      const img = new Image();
-      img.onload = () => {
-        const canvas = document.createElement("canvas");
-        const ctx = canvas.getContext("2d")!;
 
-        // Crop only the top 400px to capture story poster
-        const cropHeight = Math.min(400, img.height);
-        canvas.width = img.width;
-        canvas.height = cropHeight;
 
-        // Draw only the top portion of the image
-        ctx.drawImage(
-          img,
-          0,
-          0,
-          img.width,
-          cropHeight, // source rectangle (top portion)
-          0,
-          0,
-          canvas.width,
-          canvas.height // destination rectangle
-        );
 
-        resolve(canvas.toDataURL("image/png", 1.0)); // Use PNG with maximum quality
-      };
-      img.src = imageDataUrl;
-    });
-  };
 
-    const extractAccountNamesFromImage = async (
-    imageDataUrl: string
-  ): Promise<string[]> => {
-    try {
-      if (!apiKey) {
-        throw new Error("OpenAI API key is required");
-      }
 
-      const openai = new OpenAI({
-        apiKey: apiKey,
-        dangerouslyAllowBrowser: true,
-      });
 
-      setCurrentStep("Detecting platform and analyzing image...");
 
-      // Import the platform detection function
-      const { extractAccountNamesFromImage: platformExtract } = await import('./platformDetection');
-      
-      // Use the new platform-aware extraction
-      const result = await platformExtract(imageDataUrl, openai, cropTop, cropBottom);
-      
-      console.log("Platform detection result:", result);
-      return result.usernames;
-    } catch (error) {
-      console.error("Error extracting account names:", error);
-      return [];
-    }
-  };
-
-  // Helper function to parse AI response (for Instagram stories)
-  const parseAIResponse = (
-    content: string,
-    debugLabel: string
-  ): string[] => {
-    if (!content) return [];
-
-    console.log(`${debugLabel} Response:`, content);
-
-    let cleanContent = content.trim();
-    cleanContent = cleanContent
-      .replace(/```json\s*/g, "")
-      .replace(/```\s*/g, "");
-
-    const jsonMatch = cleanContent.match(/\[[\s\S]*?\]/);
-    if (jsonMatch) {
-      cleanContent = jsonMatch[0];
-    }
-
-    cleanContent = cleanContent.replace(/.*?(\[[\s\S]*?\]).*/, "$1");
-
-    try {
-      const accountNames = JSON.parse(cleanContent);
-      if (Array.isArray(accountNames)) {
-        const validNames = accountNames.filter(
-          (name: unknown) =>
-            typeof name === "string" &&
-            name.length > 0 &&
-            name.length <= 30 &&
-            /^[a-zA-Z0-9._]+$/.test(name)
-        );
-        console.log(`${debugLabel} extracted usernames:`, validNames);
-        return validNames;
-      }
-    } catch (_parseError) {
-      console.error(
-        `Failed to parse ${debugLabel} response:`,
-        cleanContent
-      );
-
-      const potentialUsernames =
-        content.match(/[a-zA-Z0-9._]{2,30}/g) || [];
-      const filteredUsernames = potentialUsernames.filter(
-        (name) =>
-          name.length >= 2 &&
-          name.length <= 30 &&
-          /^[a-zA-Z0-9._]+$/.test(name) &&
-          ![
-            "json",
-            "array",
-            "example",
-            "username",
-            "follower",
-            "story",
-          ].includes(name.toLowerCase())
-      );
-      console.log(`${debugLabel} fallback extracted:`, filteredUsernames);
-      return filteredUsernames;
-    }
-    return [];
-  };
-
-  // Helper function to parse Instagram post response
-  const parseInstagramPostResponse = (content: string): { poster: string, mentions: string[] } => {
-    try {
-      const jsonMatch = content.match(/\{[\s\S]*\}/);
-      if (jsonMatch) {
-        const result = JSON.parse(jsonMatch[0]);
-        return {
-          poster: result.poster || "",
-          mentions: Array.isArray(result.mentions) ? result.mentions : []
-        };
-      }
-    } catch (error) {
-      console.error("Failed to parse Instagram post response:", error);
-    }
-    return { poster: "", mentions: [] };
-  };
-
-  // Helper function to parse TikTok response
-  const parseTikTokResponse = (content: string): { creator: string, mentions: string[] } => {
-    try {
-      const jsonMatch = content.match(/\{[\s\S]*\}/);
-      if (jsonMatch) {
-        const result = JSON.parse(jsonMatch[0]);
-        return {
-          creator: result.creator || "",
-          mentions: Array.isArray(result.mentions) ? result.mentions : []
-        };
-      }
-    } catch (error) {
-      console.error("Failed to parse TikTok response:", error);
-    }
-    return { creator: "", mentions: [] };
-  };
 
 
   const lookupFollowerCount = async (
@@ -1196,7 +1001,7 @@ export default function Home() {
               className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
             />
             <p className="mt-2 text-sm text-gray-500">
-              Leave empty to use today's date. This date will appear at the top of all PDF pages.
+              Leave empty to use today&apos;s date. This date will appear at the top of all PDF pages.
             </p>
           </div>
         </div>

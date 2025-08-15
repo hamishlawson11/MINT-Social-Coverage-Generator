@@ -232,7 +232,7 @@ export const parseAIResponse = (
       console.log(`${debugLabel} extracted usernames:`, validNames);
       return validNames;
     }
-  } catch (_parseError) {
+  } catch {
     console.error(
       `Failed to parse ${debugLabel} response:`,
       cleanContent
