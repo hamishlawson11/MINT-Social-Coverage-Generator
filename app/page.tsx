@@ -4,6 +4,7 @@ import { useState, useCallback, useEffect } from "react";
 import { useDropzone } from "react-dropzone";
 import jsPDF from "jspdf";
 import OpenAI from "openai";
+import type { ScreenshotPlatform } from "./platformDetection";
 // Removed ScrapFly SDK - using direct API calls instead
 
 interface FollowerData {
@@ -24,6 +25,8 @@ interface ProcessedImage {
   originalDataUrl?: string; // Store original high-res image
   extractedNames: string[];
   followerData: FollowerData[];
+  platform?: ScreenshotPlatform; // New field for platform detection
+  detectedUsername?: string; // Store the main username detected
 }
 
 export default function Home() {
@@ -57,11 +60,16 @@ export default function Home() {
     return () => document.removeEventListener("keydown", handleKeyDown);
   }, [selectedImageModal, isSettingsModalOpen]);
 
-  // Load API keys from localStorage on component mount
+  // Load API keys from environment variables or localStorage fallback
   useEffect(() => {
     if (typeof window !== "undefined") {
-      const savedOpenAIKey = localStorage.getItem("openai-api-key");
-      const savedBrightDataKey = localStorage.getItem("brightdata-api-key");
+      // Try to get from environment variables first (for development)
+      const envOpenAIKey = process.env.NEXT_PUBLIC_OPENAI_API_KEY;
+      const envBrightDataKey = process.env.NEXT_PUBLIC_BRIGHTDATA_API_KEY;
+      
+      // Fallback to localStorage if environment variables not set
+      const savedOpenAIKey = envOpenAIKey || localStorage.getItem("openai-api-key");
+      const savedBrightDataKey = envBrightDataKey || localStorage.getItem("brightdata-api-key");
 
       if (savedOpenAIKey) {
         setApiKey(savedOpenAIKey);
@@ -72,9 +80,7 @@ export default function Home() {
     }
   }, []);
 
-  // test change
-
-  // Save OpenAI API key to localStorage whenever it changes
+  // Save OpenAI API key to localStorage whenever it changes (for user overrides)
   useEffect(() => {
     if (typeof window !== "undefined") {
       if (apiKey) {
@@ -85,7 +91,7 @@ export default function Home() {
     }
   }, [apiKey]);
 
-  // Save BrightData API key to localStorage whenever it changes
+  // Save BrightData API key to localStorage whenever it changes (for user overrides)
   useEffect(() => {
     if (typeof window !== "undefined") {
       if (brightdataKey) {
@@ -155,23 +161,24 @@ export default function Home() {
         const reader = new FileReader();
         reader.onload = async () => {
           const originalDataUrl = reader.result as string;
-          // Crop the image immediately on upload with higher quality
-          const croppedDataUrl = await cropImageOnUpload(originalDataUrl);
+          
+          // Initialize with original image - will be processed based on platform detection
           setImages((prev) => [
             ...prev,
             {
               file,
-              dataUrl: croppedDataUrl,
-              originalDataUrl, // Store original for high-res PDF generation
+              dataUrl: originalDataUrl, // Start with original, will be processed later
+              originalDataUrl,
               extractedNames: [],
               followerData: [],
+              platform: 'instagram_story' as ScreenshotPlatform, // Default platform
             },
           ]);
         };
         reader.readAsDataURL(file);
       });
     },
-    [cropImageOnUpload]
+    []
   );
 
   const { getRootProps, getInputProps, isDragActive } = useDropzone({
@@ -213,7 +220,7 @@ export default function Home() {
     });
   };
 
-  const extractAccountNamesFromImage = async (
+    const extractAccountNamesFromImage = async (
     imageDataUrl: string
   ): Promise<string[]> => {
     try {
@@ -226,141 +233,122 @@ export default function Home() {
         dangerouslyAllowBrowser: true,
       });
 
-      setCurrentStep("Analyzing image with AI...");
+      setCurrentStep("Detecting platform and analyzing image...");
 
-      // Create a top-cropped version for story poster detection
-      const topCroppedImage = await cropImageTop(imageDataUrl);
-
-      // First, analyze the top section for story poster
-      const topResponse = await openai.chat.completions.create({
-        model: "gpt-4o",
-        messages: [
-          {
-            role: "user",
-            content: [
-              {
-                type: "text",
-                text: "This is the TOP section of an Instagram story screenshot. Look for the story poster's username which is typically displayed at the top. Return ONLY a JSON array with the story poster's username (without @ symbol). Example: [\"storyowner\"]. If no username is visible, return: []",
-              },
-              {
-                type: "image_url",
-                image_url: {
-                  url: topCroppedImage,
-                },
-              },
-            ],
-          },
-        ],
-        max_tokens: 100,
-      });
-
-      // Then analyze the full cropped image for follower names
-      const fullResponse = await openai.chat.completions.create({
-        model: "gpt-4o",
-        messages: [
-          {
-            role: "user",
-            content: [
-              {
-                type: "text",
-                text: 'This is a cropped Instagram story screenshot showing follower lists or account names. Extract ALL usernames/account names visible. Return ONLY a valid JSON array of usernames without @ symbols. Example: ["follower1", "follower2", "follower3"]. If no usernames are visible, return: []',
-              },
-              {
-                type: "image_url",
-                image_url: {
-                  url: imageDataUrl,
-                },
-              },
-            ],
-          },
-        ],
-        max_tokens: 300,
-      });
-
-      // Helper function to parse AI response
-      const parseAIResponse = (
-        content: string,
-        debugLabel: string
-      ): string[] => {
-        if (!content) return [];
-
-        console.log(`${debugLabel} Response:`, content);
-
-        let cleanContent = content.trim();
-        cleanContent = cleanContent
-          .replace(/```json\s*/g, "")
-          .replace(/```\s*/g, "");
-
-        const jsonMatch = cleanContent.match(/\[[\s\S]*?\]/);
-        if (jsonMatch) {
-          cleanContent = jsonMatch[0];
-        }
-
-        cleanContent = cleanContent.replace(/.*?(\[[\s\S]*?\]).*/, "$1");
-
-        try {
-          const accountNames = JSON.parse(cleanContent);
-          if (Array.isArray(accountNames)) {
-            const validNames = accountNames.filter(
-              (name: unknown) =>
-                typeof name === "string" &&
-                name.length > 0 &&
-                name.length <= 30 &&
-                /^[a-zA-Z0-9._]+$/.test(name)
-            );
-            console.log(`${debugLabel} extracted usernames:`, validNames);
-            return validNames;
-          }
-        } catch (_parseError) {
-          console.error(
-            `Failed to parse ${debugLabel} response:`,
-            cleanContent
-          );
-
-          const potentialUsernames =
-            content.match(/[a-zA-Z0-9._]{2,30}/g) || [];
-          const filteredUsernames = potentialUsernames.filter(
-            (name) =>
-              name.length >= 2 &&
-              name.length <= 30 &&
-              /^[a-zA-Z0-9._]+$/.test(name) &&
-              ![
-                "json",
-                "array",
-                "example",
-                "username",
-                "follower",
-                "story",
-              ].includes(name.toLowerCase())
-          );
-          console.log(`${debugLabel} fallback extracted:`, filteredUsernames);
-          return filteredUsernames;
-        }
-        return [];
-      };
-
-      // Parse both responses
-      const topContent = topResponse.choices[0]?.message?.content?.trim() || "";
-      const fullContent =
-        fullResponse.choices[0]?.message?.content?.trim() || "";
-
-      const storyPoster = parseAIResponse(topContent, "Story Poster");
-      const followers = parseAIResponse(fullContent, "Followers");
-
-      // Combine and deduplicate
-      const allUsernames = [...new Set([...storyPoster, ...followers])];
-      console.log("All extracted usernames:", allUsernames);
-
-      return allUsernames;
+      // Import the platform detection function
+      const { extractAccountNamesFromImage: platformExtract } = await import('./platformDetection');
+      
+      // Use the new platform-aware extraction
+      const result = await platformExtract(imageDataUrl, openai, cropTop, cropBottom);
+      
+      console.log("Platform detection result:", result);
+      return result.usernames;
     } catch (error) {
-      console.error("AI Image Analysis Error:", error);
-      setCurrentStep("Error analyzing image");
+      console.error("Error extracting account names:", error);
       return [];
     }
   };
 
+  // Helper function to parse AI response (for Instagram stories)
+  const parseAIResponse = (
+    content: string,
+    debugLabel: string
+  ): string[] => {
+    if (!content) return [];
+
+    console.log(`${debugLabel} Response:`, content);
+
+    let cleanContent = content.trim();
+    cleanContent = cleanContent
+      .replace(/```json\s*/g, "")
+      .replace(/```\s*/g, "");
+
+    const jsonMatch = cleanContent.match(/\[[\s\S]*?\]/);
+    if (jsonMatch) {
+      cleanContent = jsonMatch[0];
+    }
+
+    cleanContent = cleanContent.replace(/.*?(\[[\s\S]*?\]).*/, "$1");
+
+    try {
+      const accountNames = JSON.parse(cleanContent);
+      if (Array.isArray(accountNames)) {
+        const validNames = accountNames.filter(
+          (name: unknown) =>
+            typeof name === "string" &&
+            name.length > 0 &&
+            name.length <= 30 &&
+            /^[a-zA-Z0-9._]+$/.test(name)
+        );
+        console.log(`${debugLabel} extracted usernames:`, validNames);
+        return validNames;
+      }
+    } catch (_parseError) {
+      console.error(
+        `Failed to parse ${debugLabel} response:`,
+        cleanContent
+      );
+
+      const potentialUsernames =
+        content.match(/[a-zA-Z0-9._]{2,30}/g) || [];
+      const filteredUsernames = potentialUsernames.filter(
+        (name) =>
+          name.length >= 2 &&
+          name.length <= 30 &&
+          /^[a-zA-Z0-9._]+$/.test(name) &&
+          ![
+            "json",
+            "array",
+            "example",
+            "username",
+            "follower",
+            "story",
+          ].includes(name.toLowerCase())
+      );
+      console.log(`${debugLabel} fallback extracted:`, filteredUsernames);
+      return filteredUsernames;
+    }
+    return [];
+  };
+
+  // Helper function to parse Instagram post response
+  const parseInstagramPostResponse = (content: string): { poster: string, mentions: string[] } => {
+    try {
+      const jsonMatch = content.match(/\{[\s\S]*\}/);
+      if (jsonMatch) {
+        const result = JSON.parse(jsonMatch[0]);
+        return {
+          poster: result.poster || "",
+          mentions: Array.isArray(result.mentions) ? result.mentions : []
+        };
+      }
+    } catch (error) {
+      console.error("Failed to parse Instagram post response:", error);
+    }
+    return { poster: "", mentions: [] };
+  };
+
+  // Helper function to parse TikTok response
+  const parseTikTokResponse = (content: string): { creator: string, mentions: string[] } => {
+    try {
+      const jsonMatch = content.match(/\{[\s\S]*\}/);
+      if (jsonMatch) {
+        const result = JSON.parse(jsonMatch[0]);
+        return {
+          creator: result.creator || "",
+          mentions: Array.isArray(result.mentions) ? result.mentions : []
+        };
+      }
+    } catch (error) {
+      console.error("Failed to parse TikTok response:", error);
+    }
+    return { creator: "", mentions: [] };
+  };
+
+
   const lookupFollowerCount = async (
-    username: string
+    username: string,
+    platform?: string
   ): Promise<{
     exactCount: number | null;
     uiDisplay: string | null;
@@ -378,6 +366,7 @@ export default function Home() {
         },
         body: JSON.stringify({
           username,
+          platform,
           brightdataKey,
           openaiKey: apiKey,
         }),
@@ -435,9 +424,61 @@ export default function Home() {
       // Only process the first image
       setCurrentStep(`Processing first image...`);
 
-      // Extract account names from the first image using AI
-      const extractedNames = await extractAccountNamesFromImage(
-        images[0].dataUrl
+      // Import platform detection functions
+      const { extractAccountNamesFromImage: platformExtract, processImageByPlatform } = await import('./platformDetection');
+      
+      const openai = new OpenAI({
+        apiKey: apiKey,
+        dangerouslyAllowBrowser: true,
+      });
+
+      // Extract account names and detect platform
+      const result = await platformExtract(images[0].dataUrl, openai, cropTop, cropBottom);
+      const extractedNames = result.usernames;
+      
+      console.log("Platform detection result:", result);
+      console.log("Detected platform:", result.platform);
+      console.log("Image dimensions check starting...");
+      
+      // Additional fallback: Check image dimensions
+      let finalPlatform = result.platform;
+      
+             // Simple dimension check for wide images (likely Instagram posts)
+       const img = new Image();
+       await new Promise<void>((resolve) => {
+         img.onload = () => {
+           const isWide = img.width > img.height;
+           console.log(`Image dimensions: ${img.width}x${img.height}, isWide: ${isWide}`);
+           console.log(`Current platform: ${finalPlatform}`);
+           if (isWide && finalPlatform === 'instagram_story') {
+             console.log("Dimension fallback: Wide image detected, forcing Instagram post");
+             finalPlatform = 'instagram_post';
+           }
+           console.log(`Final platform after dimension check: ${finalPlatform}`);
+           resolve();
+         };
+         img.onerror = () => resolve();
+         img.src = images[0].dataUrl;
+       });
+      
+      // Platform detection complete - use detected platform
+      console.log(`Final platform detection: ${finalPlatform}`);
+      
+      // Process image based on detected platform
+      const processedImage = await processImageByPlatform(images[0].dataUrl, finalPlatform || 'instagram_story', cropTop, cropBottom);
+      
+      // Update the image with processed version and platform info
+      setImages((prev) =>
+        prev.map((img, index) =>
+          index === 0 ? { 
+            ...img, 
+            dataUrl: processedImage, // Use processed image (cropped or not based on platform)
+            extractedNames, 
+            followerData: [],
+            platform: finalPlatform, // Use the overridden platform
+            detectedUsername: result.detectedUsername
+          } : img
+        )
       );
 
       // Look up follower counts only for the first image and first username
@@ -447,7 +488,7 @@ export default function Home() {
       if (extractedNames.length > 0) {
         const name = extractedNames[0]; // Only process the first username
         setCurrentStep(`Looking up @${name}...`);
-        const followerInfo = await lookupFollowerCount(name);
+        const followerInfo = await lookupFollowerCount(name, finalPlatform);
         if (followerInfo) {
           followerData.push({
             name,
@@ -474,10 +515,10 @@ export default function Home() {
         }
       }
 
-      // Update only the first image with the extracted data
+      // Update the first image with follower data
       setImages((prev) =>
         prev.map((img, index) =>
-          index === 0 ? { ...img, extractedNames, followerData } : img
+          index === 0 ? { ...img, followerData } : img
         )
       );
 
@@ -660,16 +701,103 @@ export default function Home() {
                 } version)`
               );
 
-              // Create high-resolution cropped canvas
+              // Create high-resolution canvas
               const canvas = document.createElement("canvas");
               const ctx = canvas.getContext("2d")!;
 
-              // Crop settings (using state values)
-              const croppedHeight = img.height - cropTop - cropBottom;
+              // Check platform to determine if cropping is needed
+              const shouldCrop = image.platform === 'instagram_story';
+              console.log(`PDF processing: platform=${image.platform}, shouldCrop=${shouldCrop}`);
 
-              // If image is too small to crop, use full image
-              if (croppedHeight <= 0) {
-                // Use full image if can't crop
+              if (shouldCrop) {
+                // Crop settings (using state values) - ONLY for Instagram stories
+                const croppedHeight = img.height - cropTop - cropBottom;
+
+                // If image is too small to crop, use full image
+                if (croppedHeight <= 0) {
+                  console.log("Image too small to crop, using full image");
+                  // Use full image if can't crop
+                  const aspectRatio = img.width / img.height;
+                  let finalWidth = maxImageWidth;
+                  let finalHeight = maxImageHeight;
+
+                  if (aspectRatio > maxImageWidth / maxImageHeight) {
+                    finalHeight = finalWidth / aspectRatio;
+                  } else {
+                    finalWidth = finalHeight * aspectRatio;
+                  }
+
+                  const centerX = margin + (maxImageWidth - finalWidth) / 2;
+                  const centerY = startY + (maxImageHeight - finalHeight) / 2;
+
+                  // High-resolution rendering
+                  const scale = 8;
+                  canvas.width = finalWidth * scale;
+                  canvas.height = finalHeight * scale;
+                  ctx.scale(scale, scale);
+                  ctx.imageSmoothingEnabled = true;
+                  ctx.imageSmoothingQuality = "high";
+                  ctx.drawImage(img, 0, 0, finalWidth, finalHeight);
+
+                  const imageData = canvas.toDataURL("image/png", 1.0);
+                  pdf.addImage(
+                    imageData,
+                    "PNG",
+                    centerX,
+                    centerY,
+                    finalWidth,
+                    finalHeight
+                  );
+                } else {
+                  console.log("Cropping Instagram story for PDF");
+                  // Crop the image at full resolution
+                  const croppedAspectRatio = img.width / croppedHeight;
+                  let finalWidth = maxImageWidth;
+                  let finalHeight = maxImageHeight;
+
+                  if (croppedAspectRatio > maxImageWidth / maxImageHeight) {
+                    finalHeight = finalWidth / croppedAspectRatio;
+                  } else {
+                    finalWidth = finalHeight * croppedAspectRatio;
+                  }
+
+                  const centerX = margin + (maxImageWidth - finalWidth) / 2;
+                  const centerY = startY + (maxImageHeight - finalHeight) / 2;
+
+                  // High-resolution rendering with crop
+                  const scale = 15;
+                  canvas.width = finalWidth * scale;
+                  canvas.height = finalHeight * scale;
+                  ctx.scale(scale, scale);
+                  ctx.imageSmoothingEnabled = true;
+                  ctx.imageSmoothingQuality = "high";
+
+                  // Draw the cropped portion of the original high-res image
+                  ctx.drawImage(
+                    img,
+                    0,
+                    cropTop,
+                    img.width,
+                    croppedHeight, // source: crop from original
+                    0,
+                    0,
+                    finalWidth,
+                    finalHeight // destination: fit to final size
+                  );
+
+                  const imageData = canvas.toDataURL("image/png", 1.0);
+                  pdf.addImage(
+                    imageData,
+                    "PNG",
+                    centerX,
+                    centerY,
+                    finalWidth,
+                    finalHeight
+                  );
+                }
+              } else {
+                console.log("No cropping needed for PDF - using full image");
+                // No cropping needed for Instagram posts and TikTok - use full image
                 const aspectRatio = img.width / img.height;
                 let finalWidth = maxImageWidth;
                 let finalHeight = maxImageHeight;
@@ -684,58 +812,13 @@ export default function Home() {
                 const centerY = startY + (maxImageHeight - finalHeight) / 2;
 
                 // High-resolution rendering
-                const scale = 3;
+                const scale = 8;
                 canvas.width = finalWidth * scale;
                 canvas.height = finalHeight * scale;
                 ctx.scale(scale, scale);
                 ctx.imageSmoothingEnabled = true;
                 ctx.imageSmoothingQuality = "high";
                 ctx.drawImage(img, 0, 0, finalWidth, finalHeight);
-
-                const imageData = canvas.toDataURL("image/png", 1.0);
-                pdf.addImage(
-                  imageData,
-                  "PNG",
-                  centerX,
-                  centerY,
-                  finalWidth,
-                  finalHeight
-                );
-              } else {
-                // Crop the image at full resolution
-                const croppedAspectRatio = img.width / croppedHeight;
-                let finalWidth = maxImageWidth;
-                let finalHeight = maxImageHeight;
-
-                if (croppedAspectRatio > maxImageWidth / maxImageHeight) {
-                  finalHeight = finalWidth / croppedAspectRatio;
-                } else {
-                  finalWidth = finalHeight * croppedAspectRatio;
-                }
-
-                const centerX = margin + (maxImageWidth - finalWidth) / 2;
-                const centerY = startY + (maxImageHeight - finalHeight) / 2;
-
-                // High-resolution rendering with crop
-                const scale = 10;
-                canvas.width = finalWidth * scale;
-                canvas.height = finalHeight * scale;
-                ctx.scale(scale, scale);
-                ctx.imageSmoothingEnabled = true;
-                ctx.imageSmoothingQuality = "high";
-
-                // Draw the cropped portion of the original high-res image
-                ctx.drawImage(
-                  img,
-                  0,
-                  cropTop,
-                  img.width,
-                  croppedHeight, // source: crop from original
-                  0,
-                  0,
-                  finalWidth,
-                  finalHeight // destination: fit to final size
-                );
 
                 const imageData = canvas.toDataURL("image/png", 1.0);
                 pdf.addImage(
@@ -780,15 +863,33 @@ export default function Home() {
       }
     }
 
-    // Generate filename in requested format: "YYYYMMDD - @handle - [clipping number] x Instagram story - Reach:[follower_amount].pdf"
+    // Generate filename in requested format: "YYYYMMDD - @handle - [clipping number] x [platform type] - Reach:[follower_amount].pdf"
     const getFormattedDate = () => {
       const dateToUse = pdfDate ? new Date(pdfDate) : new Date();
       return dateToUse.toISOString().slice(0, 10).replace(/-/g, "");
     };
 
+    // Determine platform type for filename based on the first image's platform
+    const getPlatformType = () => {
+      const firstImage = images[0];
+      if (!firstImage?.platform) return "social media";
+      
+      switch (firstImage.platform) {
+        case 'instagram_story':
+          return "Instagram story";
+        case 'instagram_post':
+          return "Instagram post";
+        case 'tiktok':
+          return "TikTok";
+        default:
+          return "social media";
+      }
+    };
+
     const formattedDate = getFormattedDate();
     const clippingCount = images.length;
-    const fileName = `${formattedDate} - @${userName} - ${clippingCount} x Instagram story - Reach:${followerCount}.pdf`;
+    const platformType = getPlatformType();
+    const fileName = `${formattedDate} - @${userName} - ${clippingCount} x ${platformType} - Reach:${followerCount}.pdf`;
 
     pdf.save(fileName);
   };
@@ -985,31 +1086,7 @@ export default function Home() {
                   </div>
                 </div>
 
-                {/* PDF Date Setting */}
-                <div className="mb-6">
-                  <h3 className="text-lg font-semibold text-gray-900 mb-4">
-                    PDF Report Date
-                  </h3>
-                  <div>
-                    <label
-                      htmlFor="pdfDate"
-                      className="block text-sm font-medium text-gray-700 mb-2"
-                    >
-                      Report Date (optional)
-                    </label>
-                    <input
-                      type="date"
-                      id="pdfDate"
-                      value={pdfDate}
-                      onChange={(e) => setPdfDate(e.target.value)}
-                      className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
-                    />
-                    <p className="mt-2 text-sm text-gray-500">
-                      Leave empty to use today&apos;s date. This date will
-                      appear at the top of all PDF pages.
-                    </p>
-                  </div>
-                </div>
+
 
                 {/* Modal Footer */}
                 <div className="flex justify-end gap-3 pt-4 border-t border-gray-200">
@@ -1093,7 +1170,7 @@ export default function Home() {
               ) : (
                 <div>
                   <p className="text-gray-600 text-lg mb-2">
-                    Drag & drop Instagram story screenshots here, or click to
+                    Drag & drop social media screenshots here, or click to
                     select files
                   </p>
                   <p className="text-gray-500 text-sm">
@@ -1102,6 +1179,25 @@ export default function Home() {
                 </div>
               )}
             </div>
+          </div>
+        </div>
+
+        {/* Date Selection */}
+        <div className="bg-white rounded-lg shadow-lg p-6 mb-8">
+          <div className="max-w-md">
+            <label htmlFor="pdfDate" className="block text-sm font-medium text-gray-700 mb-2">
+              📅 PDF Date
+            </label>
+            <input
+              type="date"
+              id="pdfDate"
+              value={pdfDate}
+              onChange={(e) => setPdfDate(e.target.value)}
+              className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+            />
+            <p className="mt-2 text-sm text-gray-500">
+              Leave empty to use today's date. This date will appear at the top of all PDF pages.
+            </p>
           </div>
         </div>
 

@@ -3,13 +3,24 @@ import OpenAI from "openai";
 
 export async function POST(request: NextRequest) {
   try {
-    const { username, brightdataKey, openaiKey } = await request.json();
+    const { username, platform, brightdataKey: clientBrightdataKey, openaiKey } = await request.json();
 
     if (!username) {
       return NextResponse.json(
         { error: "Username is required" },
         { status: 400 }
       );
+    }
+
+    // Use environment variable if available, otherwise use client-provided key
+    const brightdataKey = process.env.BRIGHTDATA_API_KEY || clientBrightdataKey;
+    
+    // Use different datasets for different platforms
+    let datasetId;
+    if (platform === 'tiktok') {
+      datasetId = 'gd_l1villgoiiidt09ci'; // TikTok dataset
+    } else {
+      datasetId = process.env.BRIGHTDATA_DATASET_ID || 'gd_l1vikfch901nx3by4'; // Instagram dataset
     }
 
     if (!brightdataKey) {
@@ -36,9 +47,20 @@ export async function POST(request: NextRequest) {
     }
 
     // Use BrightData API - Step 1: Trigger scraping job
-    const instagramUrl = `https://www.instagram.com/${username}/`;
+    // Determine URL based on platform
+    let targetUrl;
+    
+    if (platform === 'tiktok') {
+      targetUrl = `https://www.tiktok.com/@${username}`;
+    } else {
+      // Default to Instagram for instagram_post, instagram_story, or unknown platforms
+      targetUrl = `https://www.instagram.com/${username}/`;
+    }
+    
+    console.log(`Fetching follower data for ${platform} account: ${targetUrl}`);
+    
     const brightdataTriggerUrl =
-      "https://api.brightdata.com/datasets/v3/trigger?dataset_id=gd_l1vikfch901nx3by4&include_errors=true";
+      `https://api.brightdata.com/datasets/v3/trigger?dataset_id=${datasetId}&include_errors=true`;
 
     try {
       // Step 1: Trigger the scraping job
@@ -48,7 +70,7 @@ export async function POST(request: NextRequest) {
           Authorization: `Bearer ${brightdataKey}`,
           "Content-Type": "application/json",
         },
-        body: JSON.stringify([{ url: instagramUrl }]),
+        body: JSON.stringify([{ url: targetUrl }]),
       });
 
       if (!triggerResponse.ok) {
@@ -139,7 +161,7 @@ export async function POST(request: NextRequest) {
           snapshotData.length > 0
         ) {
           const result = snapshotData[0];
-          if (result && result.input && result.input.url === instagramUrl) {
+          if (result && result.input && result.input.url === targetUrl) {
             // Data is ready
             break;
           }
@@ -181,7 +203,7 @@ export async function POST(request: NextRequest) {
       if (!result) {
         console.error("BrightData result missing:", result);
         return NextResponse.json(
-          { error: "Failed to scrape Instagram page - no result in snapshot" },
+          { error: "Failed to scrape social media page - no result in snapshot" },
           { status: 500 }
         );
       }
