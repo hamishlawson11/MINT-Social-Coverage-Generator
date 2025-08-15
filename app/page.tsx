@@ -917,7 +917,7 @@ export default function Home() {
             <div className="flex-1"></div>
             <div className="flex-1">
               <h1 className="text-4xl font-bold text-gray-900">
-                Instagram Follower Report
+                Coverage
               </h1>
             </div>
             <div className="flex-1 flex justify-end">
