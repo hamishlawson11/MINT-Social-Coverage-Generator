@@ -39,6 +39,10 @@ export default function Home() {
   const [cropBottom, setCropBottom] = useState<number>(280);
   const [pdfDate, setPdfDate] = useState<string>("");
   const [isSettingsModalOpen, setIsSettingsModalOpen] = useState(false);
+  
+  // PDF Compression Settings - MAXIMUM QUALITY
+  const [pdfQuality, setPdfQuality] = useState<number>(1.0); // JPEG quality (0.1-1.0) - absolute maximum
+  const [pdfScale, setPdfScale] = useState<number>(10); // Canvas scaling factor (2-12) - ultra-high resolution
   const [selectedImageModal, setSelectedImageModal] = useState<{
     dataUrl: string;
     index: number;
@@ -70,12 +74,20 @@ export default function Home() {
       // Fallback to localStorage if environment variables not set
       const savedOpenAIKey = envOpenAIKey || localStorage.getItem("openai-api-key");
       const savedBrightDataKey = envBrightDataKey || localStorage.getItem("brightdata-api-key");
+      const savedPdfQuality = localStorage.getItem("pdf-quality");
+      const savedPdfScale = localStorage.getItem("pdf-scale");
 
       if (savedOpenAIKey) {
         setApiKey(savedOpenAIKey);
       }
       if (savedBrightDataKey) {
         setBrightdataKey(savedBrightDataKey);
+      }
+      if (savedPdfQuality) {
+        setPdfQuality(parseFloat(savedPdfQuality));
+      }
+      if (savedPdfScale) {
+        setPdfScale(parseInt(savedPdfScale));
       }
     }
   }, []);
@@ -101,6 +113,19 @@ export default function Home() {
       }
     }
   }, [brightdataKey]);
+
+  // Save PDF compression settings to localStorage
+  useEffect(() => {
+    if (typeof window !== "undefined") {
+      localStorage.setItem("pdf-quality", pdfQuality.toString());
+    }
+  }, [pdfQuality]);
+
+  useEffect(() => {
+    if (typeof window !== "undefined") {
+      localStorage.setItem("pdf-scale", pdfScale.toString());
+    }
+  }, [pdfScale]);
 
 
 
@@ -226,9 +251,6 @@ export default function Home() {
     setIsProcessing(true);
 
     try {
-      // Only process the first image
-      setCurrentStep(`Processing first image...`);
-
       // Import platform detection functions
       const { extractAccountNamesFromImage: platformExtract, processImageByPlatform } = await import('./platformDetection');
       
@@ -237,63 +259,72 @@ export default function Home() {
         dangerouslyAllowBrowser: true,
       });
 
-      // Extract account names and detect platform
-      const result = await platformExtract(images[0].dataUrl, openai, cropTop, cropBottom);
-      const extractedNames = result.usernames;
+      // Process ALL images for platform detection
+      setCurrentStep(`Processing ${images.length} images for platform detection...`);
       
-      console.log("Platform detection result:", result);
-      console.log("Detected platform:", result.platform);
-      console.log("Image dimensions check starting...");
-      
-      // Additional fallback: Check image dimensions
-      let finalPlatform = result.platform;
-      
-             // Simple dimension check for wide images (likely Instagram posts)
-       const img = new Image();
-       await new Promise<void>((resolve) => {
-         img.onload = () => {
-           const isWide = img.width > img.height;
-           console.log(`Image dimensions: ${img.width}x${img.height}, isWide: ${isWide}`);
-           console.log(`Current platform: ${finalPlatform}`);
-           if (isWide && finalPlatform === 'instagram_story') {
-             console.log("Dimension fallback: Wide image detected, forcing Instagram post");
-             finalPlatform = 'instagram_post';
-           }
-           console.log(`Final platform after dimension check: ${finalPlatform}`);
-           resolve();
-         };
-         img.onerror = () => resolve();
-         img.src = images[0].dataUrl;
-       });
-      
-      // Platform detection complete - use detected platform
-      console.log(`Final platform detection: ${finalPlatform}`);
-      
-      // Process image based on detected platform
-      const processedImage = await processImageByPlatform(images[0].dataUrl, finalPlatform || 'instagram_story', cropTop, cropBottom);
-      
-      // Update the image with processed version and platform info
-      setImages((prev) =>
-        prev.map((img, index) =>
-          index === 0 ? { 
-            ...img, 
+      const updatedImages = await Promise.all(
+        images.map(async (image, index) => {
+          setCurrentStep(`Processing image ${index + 1}/${images.length}...`);
+          
+          // Extract account names and detect platform for each image
+          const result = await platformExtract(image.dataUrl, openai, cropTop, cropBottom);
+          const extractedNames = result.usernames;
+          
+          console.log(`Image ${index + 1} platform detection result:`, result);
+          console.log(`Image ${index + 1} detected platform:`, result.platform);
+          
+          // Additional fallback: Check image dimensions
+          const finalPlatform = result.platform;
+          
+          // Simple dimension check for wide images (likely Instagram posts or reels)
+          const img = new Image();
+          await new Promise<void>((resolve) => {
+            img.onload = () => {
+              const isWide = img.width > img.height;
+              console.log(`Image ${index + 1} dimensions: ${img.width}x${img.height}, isWide: ${isWide}`);
+              console.log(`Image ${index + 1} current platform: ${finalPlatform}`);
+              if (isWide && finalPlatform === 'instagram_story') {
+                // For wide images, we can't determine if it's a post or reel from dimensions alone
+                // The AI detection should have already determined this based on the mute button
+                console.log(`Image ${index + 1} dimension fallback: Wide image detected, but keeping AI-detected platform`);
+              }
+              console.log(`Image ${index + 1} final platform after dimension check: ${finalPlatform}`);
+              resolve();
+            };
+            img.onerror = () => resolve();
+            img.src = image.dataUrl;
+          });
+          
+          // Platform detection complete - use detected platform
+          console.log(`Image ${index + 1} final platform detection: ${finalPlatform}`);
+          
+          // Process image based on detected platform
+          const processedImage = await processImageByPlatform(image.dataUrl, finalPlatform || 'instagram_story', cropTop, cropBottom);
+          
+          return {
+            ...image,
             dataUrl: processedImage, // Use processed image (cropped or not based on platform)
-            extractedNames, 
+            extractedNames: index === 0 ? extractedNames : [], // Only extract names from first image
             followerData: [],
-            platform: finalPlatform, // Use the overridden platform
-            detectedUsername: result.detectedUsername
-          } : img
-        )
+            platform: finalPlatform, // Use the detected platform for each image
+            detectedUsername: index === 0 ? result.detectedUsername : undefined // Only detect username from first image
+          };
+        })
       );
+      
+      // Update all images with their platform information
+      setImages(updatedImages);
 
       // Look up follower counts only for the first image and first username
       setCurrentStep(`Looking up follower data...`);
       const followerData: FollowerData[] = [];
 
-      if (extractedNames.length > 0) {
-        const name = extractedNames[0]; // Only process the first username
-        setCurrentStep(`Looking up @${name}...`);
-        const followerInfo = await lookupFollowerCount(name, finalPlatform);
+      if (updatedImages[0]?.extractedNames?.length > 0) {
+        const name = updatedImages[0].extractedNames[0]; // Only process the first username
+        const platform = updatedImages[0].platform; // Use platform from first image
+        const displayName = platform === 'facebook_post' ? name : `@${name}`;
+        setCurrentStep(`Looking up ${displayName}...`);
+        const followerInfo = await lookupFollowerCount(name, platform);
         if (followerInfo) {
           followerData.push({
             name,
@@ -436,7 +467,8 @@ export default function Home() {
       // Social Media Handle (tight spacing) - with clickable link
       pdf.setFontSize(10);
       const handleText = "Social Media Handle: ";
-      const usernameText = `@${userName}`;
+      // For Facebook pages, don't add @ symbol; for others, add @
+      const usernameText = firstImage?.platform === 'facebook_post' ? userName : `@${userName}`;
       const fullText = handleText + usernameText;
 
       // Calculate text width for positioning
@@ -455,10 +487,19 @@ export default function Home() {
       pdf.setTextColor(0, 100, 200); // Blue color for link
       pdf.text(usernameText, usernameStartX, 57);
 
-      // Add clickable link
-      const instagramUrl = `https://www.instagram.com/${userName}/`;
+      // Add clickable link based on platform
+      let socialUrl;
+      if (firstImage?.platform === 'facebook_post') {
+        socialUrl = `https://www.facebook.com/${userName}/`;
+      } else if (firstImage?.platform === 'tiktok') {
+        socialUrl = `https://www.tiktok.com/@${userName}`;
+      } else {
+        // Default to Instagram for instagram_post, instagram_story, instagram_reel
+        socialUrl = `https://www.instagram.com/${userName}/`;
+      }
+      
       pdf.link(usernameStartX, 57 - 8, usernameWidth, 10, {
-        url: instagramUrl,
+        url: socialUrl,
       });
 
       // Reset text color
@@ -535,8 +576,8 @@ export default function Home() {
                   const centerX = margin + (maxImageWidth - finalWidth) / 2;
                   const centerY = startY + (maxImageHeight - finalHeight) / 2;
 
-                  // High-resolution rendering
-                  const scale = 8;
+                  // Optimized rendering with compression settings
+                  const scale = pdfScale; // Use user-defined scale
                   canvas.width = finalWidth * scale;
                   canvas.height = finalHeight * scale;
                   ctx.scale(scale, scale);
@@ -544,10 +585,11 @@ export default function Home() {
                   ctx.imageSmoothingQuality = "high";
                   ctx.drawImage(img, 0, 0, finalWidth, finalHeight);
 
-                  const imageData = canvas.toDataURL("image/png", 1.0);
+                  // Use PNG for lossless maximum quality (when quality is 100%)
+                  const imageData = pdfQuality === 1.0 ? canvas.toDataURL("image/png") : canvas.toDataURL("image/jpeg", pdfQuality);
                   pdf.addImage(
                     imageData,
-                    "PNG",
+                    pdfQuality === 1.0 ? "PNG" : "JPEG",
                     centerX,
                     centerY,
                     finalWidth,
@@ -569,8 +611,8 @@ export default function Home() {
                   const centerX = margin + (maxImageWidth - finalWidth) / 2;
                   const centerY = startY + (maxImageHeight - finalHeight) / 2;
 
-                  // High-resolution rendering with crop
-                  const scale = 15;
+                  // Maximum quality rendering with crop and compression settings
+                  const scale = Math.max(pdfScale, 10); // Stories need absolute maximum scale for crystal-clear text after cropping
                   canvas.width = finalWidth * scale;
                   canvas.height = finalHeight * scale;
                   ctx.scale(scale, scale);
@@ -590,10 +632,11 @@ export default function Home() {
                     finalHeight // destination: fit to final size
                   );
 
-                  const imageData = canvas.toDataURL("image/png", 1.0);
+                  // Use PNG for lossless maximum quality (when quality is 100%)
+                  const imageData = pdfQuality === 1.0 ? canvas.toDataURL("image/png") : canvas.toDataURL("image/jpeg", pdfQuality);
                   pdf.addImage(
                     imageData,
-                    "PNG",
+                    pdfQuality === 1.0 ? "PNG" : "JPEG",
                     centerX,
                     centerY,
                     finalWidth,
@@ -616,8 +659,8 @@ export default function Home() {
                 const centerX = margin + (maxImageWidth - finalWidth) / 2;
                 const centerY = startY + (maxImageHeight - finalHeight) / 2;
 
-                // High-resolution rendering
-                const scale = 8;
+                // Optimized rendering with compression settings
+                const scale = pdfScale; // Use user-defined scale
                 canvas.width = finalWidth * scale;
                 canvas.height = finalHeight * scale;
                 ctx.scale(scale, scale);
@@ -625,10 +668,11 @@ export default function Home() {
                 ctx.imageSmoothingQuality = "high";
                 ctx.drawImage(img, 0, 0, finalWidth, finalHeight);
 
-                const imageData = canvas.toDataURL("image/png", 1.0);
+                // Use JPEG with quality setting for better compression
+                const imageData = canvas.toDataURL("image/jpeg", pdfQuality);
                 pdf.addImage(
                   imageData,
-                  "PNG",
+                  "JPEG",
                   centerX,
                   centerY,
                   finalWidth,
@@ -683,34 +727,66 @@ export default function Home() {
         case 'instagram_story':
           return "Instagram story";
         case 'instagram_post':
-          return "Instagram post";
+          // If multiple images, it's a carousel; if single image, it's a post
+          return images.length > 1 ? "Instagram carousel" : "Instagram post";
+        case 'instagram_reel':
+          // If multiple images, it's a carousel; if single image, it's a reel
+          return images.length > 1 ? "Instagram carousel" : "Instagram reel";
         case 'tiktok':
           return "TikTok";
+        case 'facebook_post':
+          // Facebook posts are always counted as 1, regardless of multiple screenshots
+          return "Facebook post";
         default:
           return "social media";
       }
     };
 
     const formattedDate = getFormattedDate();
-    const clippingCount = images.length;
+    // For Instagram carousels and Facebook posts, count as 1 even if multiple screenshots
     const platformType = getPlatformType();
-    const fileName = `${formattedDate} - @${userName} - ${clippingCount} x ${platformType} - Reach:${followerCount}.pdf`;
+    const clippingCount = (images.length > 1 && (platformType === "Instagram carousel" || platformType === "Facebook post")) ? 1 : images.length;
+    // For Facebook pages, don't add @ symbol in filename; for others, add @
+    const displayName = firstImage?.platform === 'facebook_post' ? userName : `@${userName}`;
+    const fileName = `${formattedDate} - ${displayName} - ${clippingCount} x ${platformType} - Reach:${followerCount}.pdf`;
 
     pdf.save(fileName);
   };
 
+  const startNewClipping = () => {
+    // Reset everything except API keys and compression settings
+    setImages([]);
+    setIsProcessing(false);
+    setCurrentStep("");
+    setPdfDate("");
+    
+    // Keep API keys and compression settings intact
+    // Only clear the PDF date from localStorage
+    if (typeof window !== "undefined") {
+      localStorage.removeItem("pdf-date");
+    }
+  };
+
   const resetAll = () => {
+    // Full reset including API keys (keep for settings modal)
     setImages([]);
     setIsProcessing(false);
     setCurrentStep("");
     setPdfDate("");
     setApiKey("");
     setBrightdataKey("");
+    
+    // Reset compression settings to defaults
+    setPdfQuality(1.0);
+    setPdfScale(10);
 
-    // Clear API keys from localStorage
+    // Clear all settings from localStorage
     if (typeof window !== "undefined") {
       localStorage.removeItem("openai-api-key");
       localStorage.removeItem("brightdata-api-key");
+      localStorage.removeItem("pdf-date");
+      localStorage.removeItem("pdfQuality");
+      localStorage.removeItem("pdfScale");
     }
   };
 
@@ -722,7 +798,7 @@ export default function Home() {
             <div className="flex-1"></div>
             <div className="flex-1">
               <h1 className="text-4xl font-bold text-gray-900">
-                Coverage
+                Social Coverage Clipping Tool
               </h1>
             </div>
             <div className="flex-1 flex justify-end">
@@ -740,7 +816,7 @@ export default function Home() {
             </div>
           </div>
           <p className="text-gray-600 text-lg">
-            Upload Instagram story screenshots to extract follower names and
+            Upload social coverage screenshots to extract follower names and
             generate reports
           </p>
         </div>
@@ -891,22 +967,102 @@ export default function Home() {
                   </div>
                 </div>
 
+                {/* PDF Compression Settings */}
+                <div className="mb-6">
+                  <h3 className="text-lg font-semibold text-gray-900 mb-4">
+                    PDF Compression Settings
+                  </h3>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    <div>
+                      <label
+                        htmlFor="pdfQuality"
+                        className="block text-sm font-medium text-gray-700 mb-2"
+                      >
+                        Image Quality: {Math.round(pdfQuality * 100)}%
+                      </label>
+                      <input
+                        type="range"
+                        id="pdfQuality"
+                        value={pdfQuality}
+                        onChange={(e) => setPdfQuality(Number(e.target.value))}
+                        min="0.6"
+                        max="0.98"
+                        step="0.02"
+                        className="w-full h-2 bg-gray-200 rounded-lg appearance-none cursor-pointer slider"
+                      />
+                      <div className="flex justify-between text-xs text-gray-500 mt-1">
+                        <span>60% (Smaller)</span>
+                        <span>98% (Clearest)</span>
+                      </div>
+                    </div>
+                    <div>
+                      <label
+                        htmlFor="pdfScale"
+                        className="block text-sm font-medium text-gray-700 mb-2"
+                      >
+                        Resolution Scale: {pdfScale}x
+                      </label>
+                      <input
+                        type="range"
+                        id="pdfScale"
+                        value={pdfScale}
+                        onChange={(e) => setPdfScale(Number(e.target.value))}
+                        min="2"
+                        max="12"
+                        step="1"
+                        className="w-full h-2 bg-gray-200 rounded-lg appearance-none cursor-pointer slider"
+                      />
+                      <div className="flex justify-between text-xs text-gray-500 mt-1">
+                        <span>2x (Smaller)</span>
+                        <span>12x (Ultra-Sharp)</span>
+                      </div>
+                    </div>
+                  </div>
+                  <div className="mt-4 p-3 bg-green-50 rounded-lg border border-green-200">
+                    <p className="text-green-800 text-sm">
+                      <strong>💡 Quality Presets:</strong><br/>
+                      • <strong>Maximum (Default):</strong> 100% quality + 10x scale (absolute maximum clarity)<br/>
+                      • <strong>Ultra-Sharp:</strong> 98% quality + 8x scale (excellent clarity, moderate size)<br/>
+                      • <strong>Balanced:</strong> 90% quality + 6x scale (good clarity, smaller files)
+                    </p>
+                  </div>
+                  <div className="mt-2 p-3 bg-yellow-50 rounded-lg border border-yellow-200">
+                    <p className="text-yellow-800 text-sm">
+                      <strong>⚡ Performance:</strong> Lower settings generate PDFs faster and use less memory. Higher settings provide maximum quality but larger files.
+                    </p>
+                  </div>
+                </div>
+
 
 
                 {/* Modal Footer */}
-                <div className="flex justify-end gap-3 pt-4 border-t border-gray-200">
+                <div className="flex justify-between items-center pt-4 border-t border-gray-200">
+                  {/* Left side - Reset All button */}
                   <button
-                    onClick={() => setIsSettingsModalOpen(false)}
-                    className="px-4 py-2 text-gray-600 hover:text-gray-800 font-medium"
+                    onClick={() => {
+                      resetAll();
+                      setIsSettingsModalOpen(false);
+                    }}
+                    className="bg-red-500 hover:bg-red-600 text-white px-4 py-2 rounded-lg font-medium transition-colors"
                   >
-                    Cancel
+                    🗑️ Reset All
                   </button>
-                  <button
-                    onClick={() => setIsSettingsModalOpen(false)}
-                    className="bg-blue-600 hover:bg-blue-700 text-white px-6 py-2 rounded-lg font-medium transition-colors"
-                  >
-                    Save Settings
-                  </button>
+                  
+                  {/* Right side - Cancel/Save buttons */}
+                  <div className="flex gap-3">
+                    <button
+                      onClick={() => setIsSettingsModalOpen(false)}
+                      className="px-4 py-2 text-gray-600 hover:text-gray-800 font-medium"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      onClick={() => setIsSettingsModalOpen(false)}
+                      className="bg-blue-600 hover:bg-blue-700 text-white px-6 py-2 rounded-lg font-medium transition-colors"
+                    >
+                      Save Settings
+                    </button>
+                  </div>
                 </div>
               </div>
             </div>
@@ -1052,10 +1208,10 @@ export default function Home() {
             )}
 
             <button
-              onClick={resetAll}
-              className="bg-gray-500 hover:bg-gray-600 text-white px-6 py-3 rounded-lg font-semibold transition-colors"
+              onClick={startNewClipping}
+              className="bg-blue-500 hover:bg-blue-600 text-white px-6 py-3 rounded-lg font-semibold transition-colors"
             >
-              Reset All
+              🆕 New Clipping
             </button>
           </div>
         )}
@@ -1075,7 +1231,9 @@ export default function Home() {
                   {/* Account Header */}
                   <div className="flex items-center gap-3 mb-4">
                     <h3 className="text-xl font-semibold text-gray-900">
-                      @{follower.accountName || follower.name}
+                      {images[0]?.platform === 'facebook_post' 
+                        ? (follower.accountName || follower.name)
+                        : `@${follower.accountName || follower.name}`}
                     </h3>
                     <div className="flex items-center gap-2">
                       {follower.isVerified && (

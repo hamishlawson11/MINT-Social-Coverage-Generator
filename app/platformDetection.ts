@@ -1,7 +1,7 @@
 import OpenAI from "openai";
 
 // Types for platform detection
-export type ScreenshotPlatform = 'instagram_story' | 'instagram_post' | 'tiktok';
+export type ScreenshotPlatform = 'instagram_story' | 'instagram_post' | 'instagram_reel' | 'tiktok' | 'facebook_post';
 
 export interface PlatformDetectionResult {
   platform: ScreenshotPlatform;
@@ -25,16 +25,54 @@ export const PLATFORM_INDICATORS = {
     keywords: ['instagram post', 'blue follow', 'comments section'],
     uiElements: ['blue follow button', 'comments on right', 'horizontal layout']
   },
+  instagram_reel: {
+    keywords: ['instagram reel', 'mute button', 'video content'],
+    uiElements: ['mute button overlay', 'speaker icon with line', 'video content']
+  },
   tiktok: {
     keywords: ['tiktok', 'red follow', 'video platform'],
     uiElements: ['red follow button', 'video content', 'vertical format']
+  },
+  facebook_post: {
+    keywords: ['facebook post', 'like comment share', 'article preview'],
+    uiElements: ['like comment share buttons', 'domain link below image', 'article headline']
   }
+};
+
+// Helper function to compress image for faster AI processing while maintaining maximum quality
+const compressImageForAI = (imageDataUrl: string, maxWidth: number = 1600): Promise<string> => {
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      const canvas = document.createElement("canvas");
+      const ctx = canvas.getContext("2d")!;
+      
+      // Calculate new dimensions maintaining aspect ratio - higher resolution for better quality
+      const scale = Math.min(maxWidth / img.width, maxWidth / img.height);
+      canvas.width = img.width * scale;
+      canvas.height = img.height * scale;
+      
+      // Enable high-quality rendering
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = "high";
+      
+      // Draw high-quality compressed image
+      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+      
+      // Use maximum quality - PNG for lossless compression
+      resolve(canvas.toDataURL("image/png"));
+    };
+    img.src = imageDataUrl;
+  });
 };
 
 // Platform detection function using AI
 export const detectPlatform = async (imageDataUrl: string, openai: OpenAI): Promise<PlatformDetectionResult> => {
   try {
-          const response = await openai.chat.completions.create({
+    // Compress image for faster AI processing while maintaining maximum quality
+    const compressedImage = await compressImageForAI(imageDataUrl, 1600);
+    
+    const response = await openai.chat.completions.create({
         model: "gpt-4o",
         messages: [
           {
@@ -45,27 +83,34 @@ export const detectPlatform = async (imageDataUrl: string, openai: OpenAI): Prom
                 text: `Analyze this screenshot and determine the platform. Look for these specific VISUAL CHARACTERISTICS (not dimensions):
 
 1. Instagram Story: Mobile vertical format, story interface, needs cropping
-2. Instagram Post: Horizontal layout with image on left and UI panel on right, NO "Follow" button next to username, standard Instagram icons (heart/comment/share/bookmark), "Add a comment..." field visible
-3. TikTok: Vertical format, red "Follow" button, video content
+2. Instagram Post: Horizontal layout with image on left and UI panel on right, NO "Follow" button next to username, standard Instagram icons (heart/comment/share/bookmark), "Add a comment..." field visible, NO mute button overlay
+3. Instagram Reel: Horizontal layout similar to Instagram Post BUT with a mute button overlay (speaker icon with diagonal line) in the bottom-left corner of the video content
+4. TikTok: Vertical format, red "Follow" button, video content
+5. Facebook Post: Distinctive "Like", "Comment", "Share" buttons at bottom, domain/website link below image content, article headline/title, three dots menu (•••) in top right, different layout from Instagram
 
-Key indicators for Instagram Post:
-- Image content on left, white UI panel on right
-- Username with blue verification badge (no "Follow" button)
-- Standard Instagram interaction icons at bottom
-- "Add a comment..." text field visible
-- Profile picture next to username
+Key indicators for Instagram Post vs Instagram Reel:
+- Instagram Post: Image content on left, white UI panel on right, NO mute button overlay
+- Instagram Reel: Same layout as Instagram Post BUT with a small white speaker icon with diagonal line (mute button) in bottom-left corner of the video content
+- Both have: Username with blue verification badge, standard Instagram icons, "Add a comment..." field
+
+Key indicators for Facebook Post:
+- "Like", "Comment", "Share" buttons at the bottom (not heart/comment/share like Instagram)
+- Domain/website link below the image (e.g., "CONCRETEPLAYGROUND.COM")
+- Article headline/title below the image
+- Three dots menu (•••) in top right corner
+- Profile picture and PAGE NAME at top left with timestamp (extract the page name, not a username)
 
 Return ONLY a JSON object with:
-- "platform": "instagram_story", "instagram_post", or "tiktok"
+- "platform": "instagram_story", "instagram_post", "instagram_reel", "tiktok", or "facebook_post"
 - "confidence": number 0-1
 - "username": the username if visible (extract from appropriate location based on platform)
 
-Example: {"platform": "instagram_post", "confidence": 0.95, "username": "siaarkalis"}`,
+Example: {"platform": "instagram_reel", "confidence": 0.95, "username": "siaarkalis"}`,
               },
               {
                 type: "image_url",
                 image_url: {
-                  url: imageDataUrl,
+                  url: compressedImage,
                 },
               },
             ],
@@ -92,6 +137,10 @@ Example: {"platform": "instagram_post", "confidence": 0.95, "username": "siaarka
       const lowerContent = content.toLowerCase();
       if (lowerContent.includes('tiktok') || lowerContent.includes('red follow')) {
         return { platform: 'tiktok', confidence: 0.8 };
+      } else if (lowerContent.includes('facebook') || lowerContent.includes('like comment share') || lowerContent.includes('domain link')) {
+        return { platform: 'facebook_post', confidence: 0.8 };
+      } else if (lowerContent.includes('instagram reel') || lowerContent.includes('mute button') || lowerContent.includes('speaker icon')) {
+        return { platform: 'instagram_reel', confidence: 0.8 };
       } else if (lowerContent.includes('instagram post') || lowerContent.includes('horizontal layout') || lowerContent.includes('ui panel') || lowerContent.includes('add a comment')) {
         return { platform: 'instagram_post', confidence: 0.8 };
       } else {
@@ -131,13 +180,11 @@ export const processImageByPlatform = async (
           return;
         }
 
-        // Use higher resolution canvas for better quality
-        const scale = 2;
-        canvas.width = img.width * scale;
-        canvas.height = croppedHeight * scale;
-        ctx.scale(scale, scale);
+        // High-quality canvas rendering to match PDF quality
+        canvas.width = img.width;
+        canvas.height = croppedHeight;
 
-        // Enable high-quality rendering
+        // Enable maximum quality rendering
         ctx.imageSmoothingEnabled = true;
         ctx.imageSmoothingQuality = "high";
 
@@ -155,7 +202,8 @@ export const processImageByPlatform = async (
         );
 
         console.log(`Cropped image: ${img.width}x${croppedHeight}`);
-        resolve(canvas.toDataURL("image/png", 1.0));
+              // Use maximum quality - PNG for lossless compression
+      resolve(canvas.toDataURL("image/png"));
       };
       img.src = imageDataUrl;
     });
@@ -192,7 +240,8 @@ export const cropImageTop = (imageDataUrl: string): Promise<string> => {
         canvas.height // destination rectangle
       );
 
-      resolve(canvas.toDataURL("image/png", 1.0));
+      // Use maximum quality - PNG for lossless compression
+      resolve(canvas.toDataURL("image/png"));
     };
     img.src = imageDataUrl;
   });
@@ -302,7 +351,7 @@ export const extractAccountNamesFromImage = async (
   cropBottom: number = 280
 ): Promise<UsernameExtractionResult> => {
   try {
-    // First, detect the platform
+    // First, detect the platform and get username in one call
     const platformDetection = await detectPlatform(imageDataUrl, openai);
     console.log("Platform detection result:", platformDetection);
 
@@ -310,135 +359,82 @@ export const extractAccountNamesFromImage = async (
     const processedImage = await processImageByPlatform(imageDataUrl, platformDetection.platform, cropTop, cropBottom);
 
     let usernames: string[] = [];
-    let detectedUsername: string | undefined;
+    let detectedUsername: string | undefined = platformDetection.username;
 
     if (platformDetection.platform === 'instagram_story') {
-      // Instagram Story processing (existing logic)
+      // Instagram Story processing with parallel AI calls for speed
       const topCroppedImage = await cropImageTop(imageDataUrl);
 
-      // Analyze top section for story poster
-              const topResponse = await openai.chat.completions.create({
-          model: "gpt-4o",
-        messages: [
-          {
-            role: "user",
-            content: [
-              {
-                type: "text",
-                text: "This is the TOP section of an Instagram story screenshot. Look for the story poster's username which is typically displayed at the top. Return ONLY a JSON array with the story poster's username (without @ symbol). Example: [\"storyowner\"]. If no username is visible, return: []",
-              },
-              {
-                type: "image_url",
-                image_url: {
-                  url: topCroppedImage,
-                },
-              },
-            ],
-          },
-        ],
-        max_tokens: 100,
-      });
+      // Compress images for faster AI processing while maintaining maximum quality
+      const [compressedTop, compressedFull] = await Promise.all([
+        compressImageForAI(topCroppedImage, 1400), // Maximum resolution for text detection
+        compressImageForAI(processedImage, 1600)   // Maximum resolution for overall quality
+      ]);
 
-      // Analyze full cropped image for follower names
-              const fullResponse = await openai.chat.completions.create({
+      // Run both AI analyses in parallel for speed
+      const [topResponse, fullResponse] = await Promise.all([
+        openai.chat.completions.create({
           model: "gpt-4o",
-        messages: [
-          {
-            role: "user",
-            content: [
-              {
-                type: "text",
-                text: 'This is a cropped Instagram story screenshot showing follower lists or account names. Extract ALL usernames/account names visible. Return ONLY a valid JSON array of usernames without @ symbols. Example: ["follower1", "follower2", "follower3"]. If no usernames are visible, return: []',
-              },
-              {
-                type: "image_url",
-                image_url: {
-                  url: processedImage,
+          messages: [
+            {
+              role: "user",
+              content: [
+                {
+                  type: "text",
+                  text: "This is the TOP section of an Instagram story screenshot. Look for the story poster's username which is typically displayed at the top. Return ONLY a JSON array with the story poster's username (without @ symbol). Example: [\"storyowner\"]. If no username is visible, return: []",
                 },
-              },
-            ],
-          },
-        ],
-        max_tokens: 300,
-      });
+                {
+                  type: "image_url",
+                  image_url: {
+                    url: compressedTop,
+                  },
+                },
+              ],
+            },
+          ],
+          max_tokens: 100,
+        }),
+        openai.chat.completions.create({
+          model: "gpt-4o",
+          messages: [
+            {
+              role: "user",
+              content: [
+                {
+                  type: "text",
+                  text: 'This is a cropped Instagram story screenshot showing follower lists or account names. Extract ALL usernames/account names visible. Return ONLY a valid JSON array of usernames without @ symbols. Example: ["follower1", "follower2", "follower3"]. If no usernames are visible, return: []',
+                },
+                {
+                  type: "image_url",
+                  image_url: {
+                    url: compressedFull,
+                  },
+                },
+              ],
+            },
+          ],
+          max_tokens: 300,
+        })
+      ]);
 
       const storyPoster = parseAIResponse(topResponse.choices[0]?.message?.content?.trim() || "", "Story Poster");
       const followers = parseAIResponse(fullResponse.choices[0]?.message?.content?.trim() || "", "Followers");
       usernames = [...new Set([...storyPoster, ...followers])];
 
-    } else if (platformDetection.platform === 'instagram_post') {
-      // Instagram Post processing
-      const response = await openai.chat.completions.create({
-        model: "gpt-4o",
-        messages: [
-          {
-            role: "user",
-            content: [
-              {
-                type: "text",
-                text: `This is an Instagram post screenshot. Extract:
-1. The main poster's username (from top-left next to profile picture)
-2. Any usernames mentioned in comments or captions
-
-Return ONLY a JSON object with:
-- "poster": "username" (main poster)
-- "mentions": ["username1", "username2"] (other usernames found)
-
-Example: {"poster": "siaarkalis", "mentions": ["user1", "user2"]}`,
-              },
-              {
-                type: "image_url",
-                image_url: {
-                  url: processedImage,
-                },
-              },
-            ],
-          },
-        ],
-        max_tokens: 300,
-      });
-
-      const content = response.choices[0]?.message?.content?.trim() || "";
-      const result = parseInstagramPostResponse(content);
-      detectedUsername = result.poster;
-      usernames = [result.poster, ...result.mentions].filter(Boolean);
-
-    } else if (platformDetection.platform === 'tiktok') {
-      // TikTok processing
-      const response = await openai.chat.completions.create({
-        model: "gpt-4o",
-        messages: [
-          {
-            role: "user",
-            content: [
-              {
-                type: "text",
-                text: `This is a TikTok screenshot. Extract:
-1. The main creator's username (bold text to left of red "Follow" button)
-2. Any usernames mentioned in comments or captions
-
-Return ONLY a JSON object with:
-- "creator": "username" (main creator)
-- "mentions": ["username1", "username2"] (other usernames found)
-
-Example: {"creator": "siaarkalis", "mentions": ["user1", "user2"]}`,
-              },
-              {
-                type: "image_url",
-                image_url: {
-                  url: processedImage,
-                },
-              },
-            ],
-          },
-        ],
-        max_tokens: 300,
-      });
-
-      const content = response.choices[0]?.message?.content?.trim() || "";
-      const result = parseTikTokResponse(content);
-      detectedUsername = result.creator;
-      usernames = [result.creator, ...result.mentions].filter(Boolean);
+    } else if (platformDetection.platform === 'instagram_post' || 
+               platformDetection.platform === 'instagram_reel' || 
+               platformDetection.platform === 'tiktok' || 
+               platformDetection.platform === 'facebook_post') {
+      
+      // For non-story platforms, we already have the username from platform detection
+      // This avoids additional AI calls and speeds up processing significantly
+      if (platformDetection.username) {
+        usernames.push(platformDetection.username);
+        detectedUsername = platformDetection.username;
+        console.log(`Fast processing for ${platformDetection.platform}: Using username from platform detection`);
+      } else {
+        console.log(`No username detected in platform detection for ${platformDetection.platform}`);
+      }
     }
 
     // Use detected username from platform detection if available

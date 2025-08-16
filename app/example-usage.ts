@@ -95,12 +95,28 @@ export function getPlatformInfo(platform: ScreenshotPlatform) {
         description: 'Horizontal layout with blue Follow button'
       };
     
+    case 'instagram_reel':
+      return {
+        name: 'Instagram Reel',
+        needsCropping: false,
+        usernameLocation: 'Top-left next to profile picture',
+        description: 'Horizontal layout with mute button overlay in video content'
+      };
+    
     case 'tiktok':
       return {
         name: 'TikTok',
         needsCropping: false,
         usernameLocation: 'Left of red Follow button',
         description: 'Vertical format with red Follow button'
+      };
+    
+    case 'facebook_post':
+      return {
+        name: 'Facebook Post',
+        needsCropping: false,
+        usernameLocation: 'Top-left next to profile picture',
+        description: 'Like Comment Share buttons, domain link below image, article headline'
       };
     
     default:
